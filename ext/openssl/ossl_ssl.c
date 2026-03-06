@@ -2061,6 +2061,22 @@ peeraddr_ip_str(VALUE self)
 }
 
 static VALUE
+ossl_ssl_quic_null_error(SSL *ssl, const char *funcname, VALUE opts)
+{
+    int err = SSL_get_error(ssl, 0);
+
+    switch (err) {
+      case SSL_ERROR_NONE:
+      case SSL_ERROR_WANT_READ:
+        if (no_exception_p(opts))
+            return sym_wait_readable;
+        ossl_raise(eSSLErrorWaitReadable, "%s would block", funcname);
+      default:
+        ossl_raise(eSSLError, "%s", funcname);
+    }
+}
+
+static VALUE
 ossl_start_ssl(VALUE self, int (*func)(SSL *), const char *funcname)
 {
     SSL *ssl;
@@ -2856,7 +2872,7 @@ ossl_ssl_wrap_stream(VALUE self, SSL *stream_ssl)
     SSL_set_ex_data(stream_ssl, ossl_ssl_ex_ptr_idx, (void *)stream_obj);
 
     /* Set @io and @context from the parent, and @connection to prevent GC */
-    rb_ivar_set(stream_obj, id_i_io, rb_attr_get(self, id_i_io));
+    rb_ivar_set(stream_obj, id_io, rb_attr_get(self, id_io));
     rb_ivar_set(stream_obj, id_i_context, rb_attr_get(self, id_i_context));
     rb_ivar_set(stream_obj, id_i_connection, self);
     rb_funcall(stream_obj, rb_intern("initialize_buffer"), 0);
@@ -2878,8 +2894,15 @@ ossl_ssl_new_stream(int argc, VALUE *argv, VALUE self)
     GetSSL(self, ssl);
     stream_ssl = SSL_new_stream(ssl, flags);
     if (!stream_ssl) {
-        if (flags & SSL_STREAM_FLAG_NO_BLOCK)
-            return Qnil;
+        if (flags & SSL_STREAM_FLAG_NO_BLOCK) {
+            switch (SSL_get_error(ssl, 0)) {
+              case SSL_ERROR_NONE:
+              case SSL_ERROR_WANT_READ:
+                return Qnil;
+              default:
+                ossl_raise(eSSLError, "SSL_new_stream");
+            }
+        }
         ossl_raise(eSSLError, "SSL_new_stream");
     }
 
@@ -2930,11 +2953,8 @@ ossl_ssl_accept_stream_nonblock(int argc, VALUE *argv, VALUE self)
 
     GetSSL(self, ssl);
     stream_ssl = SSL_accept_stream(ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
-    if (!stream_ssl) {
-        if (no_exception_p(opts))
-            return sym_wait_readable;
-        ossl_raise(eSSLErrorWaitReadable, "accept_stream would block");
-    }
+    if (!stream_ssl)
+        return ossl_ssl_quic_null_error(ssl, "SSL_accept_stream", opts);
 
     SSL_set_blocking_mode(stream_ssl, 0);
     SSL_set_default_stream_mode(stream_ssl, SSL_DEFAULT_STREAM_MODE_NONE);
@@ -3128,7 +3148,7 @@ ossl_ssl_new_listener(int argc, VALUE *argv, VALUE klass)
     SSL_set_blocking_mode(listener, 0);
     SSL_set_default_stream_mode(listener, SSL_DEFAULT_STREAM_MODE_NONE);
 
-    rb_ivar_set(listener_obj, id_i_io, v_io);
+    rb_ivar_set(listener_obj, id_io, v_io);
     rb_ivar_set(listener_obj, id_i_context, v_ctx);
     rb_funcall(listener_obj, rb_intern("initialize_buffer"), 0);
 
@@ -3145,7 +3165,7 @@ ossl_ssl_wrap_connection(VALUE self, SSL *conn_ssl)
     SSL_set_blocking_mode(conn_ssl, 0);
     SSL_set_default_stream_mode(conn_ssl, SSL_DEFAULT_STREAM_MODE_NONE);
 
-    rb_ivar_set(conn_obj, id_i_io, rb_attr_get(self, id_i_io));
+    rb_ivar_set(conn_obj, id_io, rb_attr_get(self, id_io));
     rb_ivar_set(conn_obj, id_i_context, rb_attr_get(self, id_i_context));
     rb_ivar_set(conn_obj, id_i_connection, self);
     rb_funcall(conn_obj, rb_intern("initialize_buffer"), 0);
