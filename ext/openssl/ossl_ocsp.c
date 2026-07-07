@@ -790,7 +790,7 @@ ossl_ocspbres_add_status(VALUE self, VALUE cid, VALUE status,
     GetOCSPCertId(cid, id);
     st = NUM2INT(status);
     if (!NIL_P(ext)) { /* All ext's members must be X509::Extension */
-        ext = rb_check_array_type(ext);
+        Check_Type(ext, T_ARRAY);
         for (i = 0; i < RARRAY_LEN(ext); i++)
             OSSL_Check_Kind(RARRAY_AREF(ext, i), cX509Ext);
     }

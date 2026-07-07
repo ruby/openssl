@@ -284,15 +284,15 @@ kdf_hkdf(int argc, VALUE *argv, VALUE self)
     rb_get_kwargs(opts, kwargs_ids, 4, 0, kwargs);
 
     StringValue(ikm);
-    ikmlen = RSTRING_LENINT(ikm);
     salt = StringValue(kwargs[0]);
-    saltlen = RSTRING_LENINT(salt);
     info = StringValue(kwargs[1]);
-    infolen = RSTRING_LENINT(info);
     len = (size_t)NUM2LEN(kwargs[2]);
     if (len > RB_LEN_MAX)
         rb_raise(rb_eArgError, "length must be non-negative");
     md = ossl_evp_md_fetch(kwargs[3], &md_holder);
+    ikmlen = RSTRING_LENINT(ikm);
+    saltlen = RSTRING_LENINT(salt);
+    infolen = RSTRING_LENINT(info);
 
     str = rb_str_new(NULL, (rb_len_t)len);
     pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, NULL);
