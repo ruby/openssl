@@ -18,6 +18,7 @@ ossl_obj2bio(volatile VALUE *pobj)
     if (RB_TYPE_P(obj, T_FILE))
         obj = rb_funcallv(obj, rb_intern("read"), 0, NULL);
     StringValue(obj);
+    obj = rb_str_new_frozen(obj);
     bio = BIO_new_mem_buf(RSTRING_PTR(obj), RSTRING_LENINT(obj));
     if (!bio)
         ossl_raise(eOSSLError, "BIO_new_mem_buf");
