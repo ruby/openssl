@@ -436,6 +436,18 @@ class OpenSSL::TestTimestamp < OpenSSL::TestCase
     ts.verify(req, ca_store)
   end
 
+  def test_verify_direct_add_store
+    omit "X509_STORE_load_store() is not supported" unless openssl?(3, 0, 0)
+
+    tmpfile = Tempfile.open { |f| f << ca_cert.to_pem; f }
+    store = OpenSSL::X509::Store.new
+    store.add_store(tmpfile.path)
+    ts, req = timestamp_direct
+    assert_same(ts, ts.verify(req, store))
+  ensure
+    tmpfile and tmpfile.close!
+  end
+
   def test_verify_direct_redundant_untrusted
     ts, req = timestamp_direct
     ts.verify(req, ca_store, [ts.tsa_certificate, ts.tsa_certificate])

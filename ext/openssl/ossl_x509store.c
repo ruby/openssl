@@ -443,6 +443,38 @@ ossl_x509store_add_path(VALUE self, VALUE dir)
     return self;
 }
 
+#ifdef HAVE_X509_STORE_LOAD_STORE
+/*
+ * call-seq:
+ *   store.add_store(uri) -> self
+ *
+ * Adds the OSSL_STORE URI _uri_ as a lookup source. Certificates and CRLs are
+ * looked up from it by subject name during certificate chain verification.
+ *
+ * _uri_ may be a plain file path. Other schemes depend on the OpenSSL build.
+ * On Windows, OpenSSL 3.2 and later provide "org.openssl.winstore://", which
+ * reads the "ROOT" certificate store of the current user, including the roots
+ * installed for the local machine.
+ *
+ * This method is only available with OpenSSL 3.0 or later.
+ *
+ * See also the man page X509_STORE_load_store(3) and ossl_store(7).
+ */
+static VALUE
+ossl_x509store_add_store(VALUE self, VALUE uri)
+{
+    X509_STORE *store;
+
+    GetX509Store(self, store);
+    if (X509_STORE_load_store(store, StringValueCStr(uri)) != 1)
+        ossl_raise(eX509StoreError, "X509_STORE_load_store");
+
+    return self;
+}
+#else
+#define ossl_x509store_add_store rb_f_notimplement
+#endif
+
 /*
  * call-seq:
  *   store.set_default_paths
@@ -1074,6 +1106,7 @@ Init_ossl_x509store(void)
     rb_define_method(cX509Store, "time=",        ossl_x509store_set_time, 1);
     rb_define_method(cX509Store, "add_path",     ossl_x509store_add_path, 1);
     rb_define_method(cX509Store, "add_file",     ossl_x509store_add_file, 1);
+    rb_define_method(cX509Store, "add_store",    ossl_x509store_add_store, 1);
     rb_define_method(cX509Store, "set_default_paths", ossl_x509store_set_default_paths, 0);
     rb_define_method(cX509Store, "add_cert",     ossl_x509store_add_cert, 1);
     rb_define_method(cX509Store, "add_crl",      ossl_x509store_add_crl, 1);

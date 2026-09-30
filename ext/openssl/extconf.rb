@@ -174,6 +174,7 @@ have_func("EVP_PKEY_get_params(NULL, NULL)", evp_h)
 have_func("EVP_PKEY_eq(NULL, NULL)", evp_h)
 have_func("EVP_PKEY_dup(NULL)", evp_h)
 have_func("EVP_PKEY_encapsulate_init(NULL, NULL)", evp_h)
+have_func("X509_STORE_load_store(NULL, \"\")", "openssl/x509_vfy.h")
 
 # added in 3.2.0
 have_func("SSL_get0_group_name(NULL)", ssl_h)

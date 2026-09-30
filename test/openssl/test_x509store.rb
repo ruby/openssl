@@ -53,6 +53,55 @@ class OpenSSL::TestX509Store < OpenSSL::TestCase
     tmpfile and tmpfile.close!
   end
 
+  def test_add_store
+    omit "X509_STORE_load_store() is not supported" unless openssl?(3, 0, 0)
+
+    ca_exts = [
+      ["basicConstraints", "CA:TRUE", true],
+      ["keyUsage", "cRLSign,keyCertSign", true],
+    ]
+    ca1 = OpenSSL::X509::Name.parse_rfc2253("CN=Root CA")
+    ca1_key = Fixtures.pkey("rsa-1")
+    ca1_cert = issue_cert(ca1, ca1_key, 1, ca_exts, nil, nil)
+
+    ee_exts = [
+      ["keyUsage", "keyEncipherment,digitalSignature", true],
+    ]
+    ee1 = OpenSSL::X509::Name.parse_rfc2253("CN=EE 1")
+    ee1_key = Fixtures.pkey("rsa-2")
+    ee1_cert = issue_cert(ee1, ee1_key, 10, ee_exts, ca1_cert, ca1_key)
+
+    # A plain file path is opened with the "file:" scheme
+    tmpfile = Tempfile.open { |f| f << ca1_cert.to_pem; f }
+    store = OpenSSL::X509::Store.new
+    assert_equal false, store.verify(ee1_cert)
+    assert_same store, store.add_store(tmpfile.path)
+    assert_equal true, store.verify(ee1_cert)
+    assert_equal [ee1_cert, ca1_cert], store.chain
+
+    # The "file:" scheme can be given explicitly
+    store = OpenSSL::X509::Store.new
+    store.add_store("file:" + tmpfile.path)
+    assert_equal true, store.verify(ee1_cert)
+
+    # An unusable URI is rejected here or at lookup, depending on the version
+    store = OpenSSL::X509::Store.new
+    Dir.mktmpdir do |dir|
+      begin
+        store.add_store(File.join(dir, "nonexistent.pem"))
+      rescue OpenSSL::X509::StoreError
+      end
+      assert_equal false, store.verify(ee1_cert)
+      store.add_store(tmpfile.path)
+      assert_equal true, store.verify(ee1_cert)
+    end
+
+    # Non-String is given
+    assert_raise(TypeError) { store.add_store(nil) }
+  ensure
+    tmpfile and tmpfile.close!
+  end
+
   def test_verify_simple
     ca_exts = [
       ["basicConstraints", "CA:TRUE", true],

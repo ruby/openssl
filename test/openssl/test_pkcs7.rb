@@ -64,6 +64,18 @@ class OpenSSL::TestPKCS7 < OpenSSL::TestCase
     assert_false(p7.verify([@ca_cert], OpenSSL::X509::Store.new))
   end
 
+  def test_signed_verify_add_store
+    omit "X509_STORE_load_store() is not supported" unless openssl?(3, 0, 0)
+
+    tmpfile = Tempfile.open { |f| f << @ca_cert.to_pem; f }
+    store = OpenSSL::X509::Store.new
+    store.add_store(tmpfile.path)
+    p7 = OpenSSL::PKCS7.sign(@ee1_cert, @ee1_key, "data", [@ca_cert])
+    assert_true(p7.verify([], store))
+  ensure
+    tmpfile and tmpfile.close!
+  end
+
   def test_signed_verify_callback
     data = "aaaaa\r\nbbbbb\r\nccccc\r\n"
     tmp = OpenSSL::PKCS7.sign(@ee1_cert, @ee1_key, data)

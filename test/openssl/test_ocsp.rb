@@ -221,6 +221,26 @@ class OpenSSL::TestOCSP < OpenSSL::TestCase
     assert_equal true, bres.verify([@cert], store)
   end
 
+  def test_verify_add_store
+    omit "X509_STORE_load_store() is not supported" unless openssl?(3, 0, 0)
+
+    tmpfile = Tempfile.open { |f| f << @ca_cert.to_pem; f }
+    store = OpenSSL::X509::Store.new
+    store.add_store(tmpfile.path)
+
+    cid = OpenSSL::OCSP::CertificateId.new(@cert, @ca_cert)
+    req = OpenSSL::OCSP::Request.new.add_certid(cid)
+    req.sign(@cert, @cert_key, [])
+    assert_equal true, req.verify([], store)
+
+    bres = OpenSSL::OCSP::BasicResponse.new
+    bres.add_status(cid, OpenSSL::OCSP::V_CERTSTATUS_GOOD, nil, -400, -300, 500, [])
+    bres.sign(@ca_cert, @ca_key, [], 0, "SHA256")
+    assert_equal true, bres.verify([], store)
+  ensure
+    tmpfile and tmpfile.close!
+  end
+
   def test_basic_response_dup
     bres = OpenSSL::OCSP::BasicResponse.new
     cid = OpenSSL::OCSP::CertificateId.new(@cert, @ca_cert, OpenSSL::Digest.new('SHA1'))
