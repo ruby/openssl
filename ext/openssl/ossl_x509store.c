@@ -686,6 +686,10 @@ ossl_x509stctx_verify(VALUE self)
     }
     switch (ret) {
       case 1:
+        /* A lookup that failed on the way to a usable issuer still leaves its
+         * error queued. Before OpenSSL 3.6, X509_LOOKUP_store() does this for
+         * every subject lookup it serves from a file. */
+        ossl_clear_error();
         return Qtrue;
       case 0:
         ossl_clear_error();

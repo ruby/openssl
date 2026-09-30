@@ -393,8 +393,7 @@ ossl_ocspreq_verify(int argc, VALUE *argv, VALUE self)
         ossl_clear_error();
         rb_jump_tag(state);
     }
-    if (result <= 0)
-        ossl_clear_error();
+    ossl_clear_error();
 
     return result > 0 ? Qtrue : Qfalse;
 }
@@ -1012,8 +1011,7 @@ ossl_ocspbres_verify(int argc, VALUE *argv, VALUE self)
         ossl_clear_error();
         rb_jump_tag(state);
     }
-    if (result <= 0)
-        ossl_clear_error();
+    ossl_clear_error();
 
     return result > 0 ? Qtrue : Qfalse;
 }

@@ -796,6 +796,7 @@ ossl_pkcs7_verify(int argc, VALUE *argv, VALUE self)
         return Qfalse;
     }
     ossl_pkcs7_set_err_string(self, Qnil);
+    ossl_clear_error();
     return Qtrue;
 }
 

@@ -819,6 +819,7 @@ ossl_ts_resp_verify(int argc, VALUE *argv, VALUE self)
     }
     if (!ok)
         ossl_raise(eTimestampError, "TS_RESP_verify_response");
+    ossl_clear_error();
 
     return self;
 }
