@@ -976,6 +976,13 @@ parse_proto_version(VALUE str)
         { "TLS1_1", TLS1_1_VERSION },
         { "TLS1_2", TLS1_2_VERSION },
         { "TLS1_3", TLS1_3_VERSION },
+#ifdef OSSL_USE_DTLS
+        { "DTLS1", DTLS1_VERSION },
+        { "DTLS1_2", DTLS1_2_VERSION },
+# ifdef DTLS1_3_VERSION
+        { "DTLS1_3", DTLS1_3_VERSION },
+# endif
+#endif
     };
 
     if (NIL_P(str))
@@ -3479,8 +3486,12 @@ Init_ossl_ssl(void)
      * An SSLContext for DTLS, the variant of TLS that runs over a datagram
      * transport such as UDP. It is used to create a DTLSSocket.
      *
+     * The protocol versions are OpenSSL::SSL::DTLS1_2_VERSION and so on.
+     * #min_version= and #max_version= also take them as a Symbol such as
+     * +:DTLS1_2+. \OpenSSL ignores a TLS version given to a DTLSContext.
+     *
      * DTLSContext and DTLSSocket are available with \OpenSSL 3.2 or later
-     * that has DTLS enabled.
+     * that has DTLS enabled. DTLS 1.3 needs \OpenSSL 4.1 or later.
      *
      * Support for DTLS was added in version 4.1 and is considered
      * experimental.
@@ -3672,6 +3683,16 @@ Init_ossl_ssl(void)
     rb_define_const(mSSL, "TLS1_2_VERSION", INT2NUM(TLS1_2_VERSION));
     /* TLS 1.3 */
     rb_define_const(mSSL, "TLS1_3_VERSION", INT2NUM(TLS1_3_VERSION));
+#ifdef OSSL_USE_DTLS
+    /* DTLS 1.0 */
+    rb_define_const(mSSL, "DTLS1_VERSION", INT2NUM(DTLS1_VERSION));
+    /* DTLS 1.2 */
+    rb_define_const(mSSL, "DTLS1_2_VERSION", INT2NUM(DTLS1_2_VERSION));
+# ifdef DTLS1_3_VERSION /* OpenSSL 4.1 */
+    /* DTLS 1.3 */
+    rb_define_const(mSSL, "DTLS1_3_VERSION", INT2NUM(DTLS1_3_VERSION));
+# endif
+#endif
 
     sym_wait_readable = ID2SYM(rb_intern_const("wait_readable"));
     sym_wait_writable = ID2SYM(rb_intern_const("wait_writable"));
