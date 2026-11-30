@@ -3599,8 +3599,10 @@ Init_ossl_ssl(void)
      * == Retransmission
      *
      * DTLS sends its handshake messages again if the peer does not answer in
-     * time. A program must call #handle_events when #event_timeout seconds
-     * have passed, also after the handshake:
+     * time. #connect, #accept, #sysread, #syswrite, and the methods of
+     * OpenSSL::Buffering do this while they wait for the underlying socket.
+     * A program that uses the non-blocking methods must call #handle_events
+     * when #event_timeout seconds have passed, also after the handshake:
      *
      *   loop do
      *     case ssl.connect_nonblock(exception: false)

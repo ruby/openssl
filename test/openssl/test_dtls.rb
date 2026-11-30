@@ -239,6 +239,116 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_retransmission
+    socketpair do |csock, ssock|
+      c = OpenSSL::SSL::DTLSSocket.new(csock)
+      s = OpenSSL::SSL::DTLSSocket.new(ssock, make_server_context)
+      server_proc = proc do
+        # The first datagram from the client is lost
+        ssock.wait_readable
+        ssock.recv_nonblock(65536)
+        s.accept
+      end
+      start_threads(server_proc) { c.connect }
+      start_threads do
+        c.syswrite("abc")
+        assert_equal("abc", s.sysread(100))
+      end
+    end
+  end
+
+  def test_retransmission_after_handshake
+    # DTLS 1.3 was added in OpenSSL 4.1
+    omit "DTLS 1.3 is not supported" unless openssl?(4, 1, 0)
+
+    cctx = OpenSSL::SSL::DTLSContext.new
+    begin
+      cctx.min_version = :DTLS1_3
+    rescue OpenSSL::SSL::SSLError
+      omit "DTLS 1.3 is disabled by a compile-time option"
+    end
+    socketpair do |csock, ssock|
+      obj = make_io_like(ssock)
+      dtls_pair(csock, obj, cctx) do |c, s|
+        # The server waits for the client to acknowledge NewSessionTicket
+        # messages, which the client has not read yet. They are sent again
+        # while the server is waiting in #sysread.
+        assert_not_nil(s.event_timeout)
+        retransmitted = Thread::Queue.new
+        obj.define_singleton_method(:write_nonblock) { |str, **kwargs|
+          retransmitted << true
+          super(str, **kwargs)
+        }
+        start_threads(proc { retransmitted.pop; c.syswrite("abc") }) do
+          assert_equal("abc", s.sysread(100))
+        ensure
+          retransmitted.close
+        end
+      end
+    end
+  end
+
+  def test_connect_timeout
+    timeout_error = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
+
+    # The server does not answer
+    socketpair do |csock, ssock|
+      ssl = OpenSSL::SSL::DTLSSocket.new(csock)
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      start_threads do
+        assert_raise(timeout_error) { ssl.connect(timeout: 1.2) }
+      end
+      taken = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+      # Waking up after 1 second to send the first flight again is not the
+      # timeout, and does not put it off until the timer expires again
+      assert_operator(taken, :>=, 1.2)
+      assert_operator(taken, :<, 1.2 + EnvUtil.apply_timeout_scale(1.5))
+
+      # The first flight has arrived twice
+      sizes = []
+      sizes << ssock.recv_nonblock(65536).bytesize while ssock.wait_readable(0)
+      assert_not_empty(sizes)
+      assert_equal(sizes[0, sizes.size / 2] * 2, sizes)
+    end
+  end
+
+  def test_read_with_timeout
+    timeout_error = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
+
+    # The underlying socket is always readable, but has nothing but datagrams
+    # that DTLS discards
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock) do |c, s|
+        ssock.define_singleton_method(:timeout) { 0.1 }
+        ssock.define_singleton_method(:wait_readable) { |*|
+          csock.send("junk", 0)
+          self
+        }
+        assert_raise(timeout_error) { s.sysread(100) }
+      end
+    end
+
+    # A record that arrives after the timeout is left for the next read
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock) do |c, s|
+        timeout = 0.1
+        ssock.define_singleton_method(:timeout) { timeout }
+        ssock.define_singleton_method(:wait_readable) { |*args|
+          if timeout
+            sleep(timeout + 0.05)
+            c.syswrite("abc")
+            nil
+          else
+            super(*args)
+          end
+        }
+        assert_raise(timeout_error) { s.sysread(100) }
+        timeout = nil
+        assert_equal("abc", s.sysread(100))
+      end
+    end
+  end
+
 end
 
 end
