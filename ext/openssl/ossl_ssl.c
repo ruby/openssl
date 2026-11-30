@@ -18,6 +18,11 @@
 # define OSSL_USE_NEXTPROTONEG
 #endif
 
+/* The DTLS classes need SSL_get_event_timeout(), added in OpenSSL 3.2 */
+#if defined(HAVE_SSL_GET_EVENT_TIMEOUT) && !defined(OPENSSL_NO_DTLS)
+# define OSSL_USE_DTLS
+#endif
+
 #ifdef _WIN32
 #  define TO_SOCKET(s) _get_osfhandle(s)
 #else
@@ -32,6 +37,10 @@ VALUE mSSL;
 static VALUE eSSLError;
 static VALUE cSSLContext;
 VALUE cSSLSocket;
+#ifdef OSSL_USE_DTLS
+static VALUE cDTLSContext;
+static VALUE cDTLSSocket;
+#endif
 
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
@@ -119,6 +128,15 @@ ossl_sslctx_s_alloc(VALUE klass)
 {
     return sslctx_alloc(klass, TLS_method());
 }
+
+#ifdef OSSL_USE_DTLS
+/* The SSL_METHOD is given to SSL_CTX_new(), so DTLSContext has its own */
+static VALUE
+ossl_dtlsctx_s_alloc(VALUE klass)
+{
+    return sslctx_alloc(klass, DTLS_method());
+}
+#endif
 
 static void ssl_unset_fd_if_closed(const SSL *ssl);
 
@@ -488,6 +506,16 @@ ossl_sslctx_add_extra_chain_cert_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, arg))
 }
 
 static VALUE ossl_sslctx_setup(VALUE self);
+
+static VALUE
+ssl_ctx_class(VALUE self)
+{
+#ifdef OSSL_USE_DTLS
+    if (rb_obj_is_kind_of(self, cDTLSSocket))
+        return cDTLSContext;
+#endif
+    return cSSLContext;
+}
 
 static VALUE
 ossl_call_servername_cb(VALUE arg)
@@ -1854,7 +1882,7 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     ossl_want_uninitialized(self, &ossl_ssl_type);
 
     if (argc == 1)
-        v_ctx = rb_funcall(cSSLContext, rb_intern("new"), 0);
+        v_ctx = rb_funcall(ssl_ctx_class(self), rb_intern("new"), 0);
     if (kw_args[0] != Qundef) {
         rb_ivar_set(self, id_i_sync_close, kw_args[0]);
     }
@@ -3443,6 +3471,61 @@ Init_ossl_ssl(void)
 #ifdef HAVE_SSL_GET0_GROUP_NAME
     rb_define_method(cSSLSocket, "group", ossl_ssl_get_group, 0);
 #endif
+
+#ifdef OSSL_USE_DTLS
+    /*
+     * Document-class: OpenSSL::SSL::DTLSContext
+     *
+     * An SSLContext for DTLS, the variant of TLS that runs over a datagram
+     * transport such as UDP. It is used to create a DTLSSocket.
+     *
+     * DTLSContext and DTLSSocket are available with \OpenSSL 3.2 or later
+     * that has DTLS enabled.
+     *
+     * Support for DTLS was added in version 4.1 and is considered
+     * experimental.
+     */
+    cDTLSContext = rb_define_class_under(mSSL, "DTLSContext", cSSLContext);
+    rb_define_alloc_func(cDTLSContext, ossl_dtlsctx_s_alloc);
+
+    /*
+     * Document-class: OpenSSL::SSL::DTLSSocket
+     *
+     * An SSLSocket for DTLS. A DTLSSocket is the connection with one peer.
+     * It is created with a DTLSContext, which DTLSSocket.new creates if none
+     * is given.
+     *
+     *   ctx = OpenSSL::SSL::DTLSContext.new
+     *   udp = UDPSocket.new
+     *   udp.connect("192.0.2.1", 4433)
+     *   ssl = OpenSSL::SSL::DTLSSocket.new(udp, ctx)
+     *   ssl.connect
+     *   ssl.syswrite("ping")
+     *   ssl.sysread(2048) #=> "pong"
+     *
+     * == The underlying socket
+     *
+     * DTLSSocket.new takes a UDPSocket, or an IO-like object as described in
+     * SSLSocket.new. A UDPSocket must be connected to the peer, for #accept
+     * as well as for #connect. The methods of an IO-like object must do the
+     * following:
+     *
+     * - <tt>write_nonblock(string, exception: false)</tt> sends the whole
+     *   _string_ as one datagram and returns its size, or sends nothing and
+     *   returns +:wait_writable+. _string_ is reused for the next datagram,
+     *   so an object that keeps it must make a copy, as with
+     *   <tt>string.dup</tt>.
+     * - <tt>read_nonblock(maxlen, buffer, exception: false)</tt> returns one
+     *   datagram, or +:wait_readable+ if none has arrived.
+     * - <tt>wait_readable(timeout)</tt> and <tt>wait_writable(timeout)</tt>
+     *   return a falsy value if the object is not ready after _timeout_
+     *   seconds.
+     *
+     * An object that does not keep the boundaries of datagrams, such as a
+     * StringIO, cannot be used.
+     */
+    cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+#endif /* OSSL_USE_DTLS */
 
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));
     rb_define_const(mSSL, "VERIFY_PEER", INT2NUM(SSL_VERIFY_PEER));
