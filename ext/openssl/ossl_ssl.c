@@ -2813,6 +2813,61 @@ ossl_ssl_get_group(VALUE self)
 }
 #endif
 
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    ssl.event_timeout -> Float or nil
+ *
+ * Returns the number of seconds after which #handle_events should be called,
+ * or +nil+ if no timer is running.
+ *
+ * See also the man page SSL_get_event_timeout(3).
+ */
+static VALUE
+ossl_ssl_get_event_timeout(VALUE self)
+{
+    SSL *ssl;
+    struct timeval tv;
+    int is_infinite;
+
+    GetSSL(self, ssl);
+    if (!SSL_get_event_timeout(ssl, &tv, &is_infinite))
+        ossl_raise(eSSLError, "SSL_get_event_timeout");
+    if (is_infinite)
+        return Qnil;
+    return DBL2NUM((double)tv.tv_sec + (double)tv.tv_usec / 1000000.0);
+}
+
+/*
+ * call-seq:
+ *    ssl.handle_events -> nil
+ *
+ * Sends the handshake messages that the peer has not answered again, if the
+ * timer reported by #event_timeout has expired. Otherwise, does nothing.
+ *
+ * This method does not block. SSLError is raised if SSL_handle_events()
+ * fails. This is the case when the peer still has not answered after a
+ * number of retransmissions, and may also be the case when the underlying
+ * socket is not ready to send the messages.
+ *
+ * See also the man page SSL_handle_events(3).
+ */
+static VALUE
+ossl_ssl_handle_events(VALUE self)
+{
+    SSL *ssl;
+    int ret;
+
+    GetSSL(self, ssl);
+    ssl_call_begin(self);
+    ret = SSL_handle_events(ssl);
+    ssl_call_end(self);
+    if (!ret)
+        ossl_raise(eSSLError, "SSL_handle_events");
+    return Qnil;
+}
+#endif /* OSSL_USE_DTLS */
+
 /*
  * ossl_ssl_bio_meth
  */
@@ -3540,8 +3595,28 @@ Init_ossl_ssl(void)
      *
      * An object that does not keep the boundaries of datagrams, such as a
      * StringIO, cannot be used.
+     *
+     * == Retransmission
+     *
+     * DTLS sends its handshake messages again if the peer does not answer in
+     * time. A program must call #handle_events when #event_timeout seconds
+     * have passed, also after the handshake:
+     *
+     *   loop do
+     *     case ssl.connect_nonblock(exception: false)
+     *     when :wait_readable
+     *       udp.wait_readable(ssl.event_timeout)
+     *     when :wait_writable
+     *       udp.wait_writable(ssl.event_timeout)
+     *     else
+     *       break
+     *     end
+     *     ssl.handle_events
+     *   end
      */
     cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+    rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
+    rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
 #endif /* OSSL_USE_DTLS */
 
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));
