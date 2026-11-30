@@ -195,6 +195,20 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_short_write
+    socketpair do |csock, ssock|
+      obj = make_io_like(csock)
+      dtls_pair(obj, ssock) do |c, s|
+        obj.define_singleton_method(:write_nonblock) { |str, **kwargs|
+          super(str.byteslice(0, 1), **kwargs)
+        }
+        assert_raise_with_message(TypeError, /whole datagram/) {
+          c.syswrite("abc")
+        }
+      end
+    end
+  end
+
 end
 
 end

@@ -2925,6 +2925,12 @@ bio_bwrite0(VALUE args_)
         int len = NUM2INT(ret);
         if (len < 0 || len > args->dlen)
             rb_raise(rb_eTypeError, "write_nonblock wrote too much data");
+#ifdef OSSL_USE_DTLS
+        /* OpenSSL would send the rest as another datagram */
+        if (SSL_is_dtls(ssl) && len != args->dlen)
+            rb_raise(rb_eTypeError, "write_nonblock must write a whole "
+                     "datagram");
+#endif
         args->ret = len;
     }
     else if (ret == sym_wait_readable) {
