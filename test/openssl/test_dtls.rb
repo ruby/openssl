@@ -349,6 +349,73 @@ class OpenSSL::TestDTLS < OpenSSL::SSLTestCase
     end
   end
 
+  def test_buffering_write
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock) do |c, s|
+        # Each string is written as one record at once
+        c.sync = false
+        assert_equal(6, c.write("abc", "def"))
+        c << "ghi"
+        c.puts("jkl", "mno")
+        c.print("pqr", "stu")
+        c.printf("%s", "vwx")
+        c.putc("y")
+        assert_equal(%W[abc def ghi jkl\nmno\n pqrstu vwx y],
+                     7.times.map { s.sysread(100) })
+        assert_same(c, c.flush)
+        assert_equal(3, c.write_nonblock("abc"))
+        assert_equal("abc", s.sysread(100))
+
+        # A record cannot hold more than 16384 bytes. What could not be
+        # written is not kept for the next write.
+        assert_raise_with_message(OpenSSL::SSL::SSLError, /too big/) {
+          c.write("x" * 16385)
+        }
+        assert_equal(3, c.write("abc"))
+        assert_equal("abc", s.sysread(100))
+        assert_nil(c.close)
+        assert_raise(EOFError) { s.sysread(100) }
+      end
+    end
+
+    # Nothing is written before the handshake
+    socketpair do |csock, ssock|
+      ssl = OpenSSL::SSL::DTLSSocket.new(csock)
+      assert_same(ssl, ssl.flush)
+      assert_nil(ssl.close)
+      assert_nil(ssock.wait_readable(0))
+    end
+  end
+
+  def test_buffering_read
+    socketpair do |csock, ssock|
+      dtls_pair(csock, ssock) do |c, s|
+        # Lines and reads may span records
+        c.write("ab", "c\nde", "f\ngh")
+        assert_equal("abc\n", s.gets)
+        assert_equal("de", s.read(2))
+        assert_equal("f", s.getc)
+        s.ungetc("F")
+        assert_equal("F\n", s.readline)
+        assert_equal("gh", s.readpartial(100))
+        assert_equal(:wait_readable, s.read_nonblock(100, exception: false))
+
+        c.write("ijkl", "mnop")
+        assert_equal("ijklmn", s.read(6))
+        assert_equal("op", s.read_nonblock(100))
+
+        c.puts("qr", "st")
+        c.close
+        assert_not_predicate(s, :eof?)
+        assert_equal(["qr\n", "st\n"], s.each_line.to_a)
+        assert_predicate(s, :eof?)
+        assert_equal("", s.read)
+        assert_nil(s.read(1))
+        assert_nil(s.gets)
+      end
+    end
+  end
+
 end
 
 end

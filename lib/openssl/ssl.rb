@@ -728,6 +728,14 @@ module OpenSSL
           handle_events
         end
       end
+
+      # Buffering#do_write collects the strings in a buffer and writes it in
+      # pieces of its own choice. A DTLS record is a datagram, which cannot be
+      # joined or split, so write each string as one record at once, whatever
+      # #sync is. A string that could not be written is not kept either.
+      private def do_write(s)
+        syswrite(s) unless s.empty?
+      end
     end
     end
 

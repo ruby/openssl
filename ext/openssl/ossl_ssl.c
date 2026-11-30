@@ -3615,6 +3615,22 @@ Init_ossl_ssl(void)
      *     end
      *     ssl.handle_events
      *   end
+     *
+     * == Reading and writing
+     *
+     * Nothing is buffered for writing, whatever #sync is. #syswrite sends
+     * its argument as one record in one datagram, and is the method to use
+     * where the boundary matters. #write sends one record for each argument:
+     * if one of them cannot be written, those before it have been sent and
+     * those after it are not. #puts, #print, and #printf send all their
+     * arguments in one record. An empty string sends nothing. A string that
+     * does not fit in a record, which holds 16384 bytes, is not split, and
+     * SSLError is raised.
+     *
+     * #sysread returns data from one record, and leaves what does not fit in
+     * the buffer for the next call. The reading methods of
+     * OpenSSL::Buffering, such as #read and #gets, treat the records as a
+     * stream of bytes. Records may be lost or arrive out of order.
      */
     cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
     rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
