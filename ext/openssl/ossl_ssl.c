@@ -32,6 +32,7 @@ VALUE mSSL;
 static VALUE eSSLError;
 static VALUE cSSLContext;
 VALUE cSSLSocket;
+static VALUE cQUICSocket;
 
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
@@ -2060,53 +2061,6 @@ peeraddr_ip_str(VALUE self)
     return rb_rescue(peer_ip_address, io, fallback_peer_ip_address, Qnil);
 }
 
-#ifdef OSSL_USE_QUIC
-/*
- * For QUIC connections, SSL_ERROR_WANT_{READ,WRITE} does not necessarily mean
- * the underlying UDP socket is unreadable/unwritable, it reflects the QUIC
- * engine's internal state. Use SSL_net_{read,write}_desired() to determine
- * what the socket actually needs, and cap the wait at SSL_get_event_timeout()
- * so QUIC timers (loss detection, PTO, etc.) can fire. Drive the engine with
- * SSL_handle_events() after the wait.
- */
-static void
-quic_io_wait(VALUE io, SSL *ssl)
-{
-#ifdef HAVE_RB_IO_MAYBE_WAIT
-    int events = 0;
-    if (SSL_net_read_desired(ssl))
-        events |= RUBY_IO_READABLE;
-    if (SSL_net_write_desired(ssl))
-        events |= RUBY_IO_WRITABLE;
-
-    VALUE timeout = RUBY_IO_TIMEOUT_DEFAULT;
-    struct timeval tv;
-    int is_infinite;
-    if (SSL_get_event_timeout(ssl, &tv, &is_infinite) && !is_infinite) {
-        timeout = DBL2NUM((double)tv.tv_sec + (double)tv.tv_usec / 1000000.0);
-    }
-
-    if (events) {
-        rb_io_wait(io, INT2NUM(events), timeout);
-    } else if (!NIL_P(timeout)) {
-        rb_thread_wait_for(tv);
-    } else {
-        /* Nothing to wait on; drive the engine and let the caller retry. */
-    }
-#else
-    rb_io_t *fptr;
-    GetOpenFile(io, fptr);
-    rb_thread_wait_fd(fptr->fd);
-#endif
-
-    if (!SSL_handle_events(ssl))
-        ossl_raise(eSSLError, "SSL_handle_events");
-}
-#else
-# define SSL_is_quic(ssl) 0
-# define quic_io_wait(io, ssl) ((void)0)
-#endif
-
 static VALUE
 ossl_start_ssl(VALUE self, int (*func)(SSL *), const char *funcname)
 {
@@ -2899,7 +2853,7 @@ ossl_ssl_wrap_stream(VALUE self, SSL *stream_ssl)
 {
     VALUE stream_obj;
 
-    stream_obj = TypedData_Wrap_Struct(cSSLSocket, &ossl_ssl_type, NULL);
+    stream_obj = TypedData_Wrap_Struct(cQUICSocket, &ossl_ssl_type, NULL);
     RTYPEDDATA_DATA(stream_obj) = stream_ssl;
     SSL_set_ex_data(stream_ssl, ossl_ssl_ex_ptr_idx, (void *)stream_obj);
 
@@ -2943,61 +2897,17 @@ ossl_ssl_new_stream(int argc, VALUE *argv, VALUE self)
 
 /*
  * call-seq:
- *    ssl.accept_stream => SSLSocket
- *
- * Accepts an incoming QUIC stream from the peer. Blocks until a stream is
- * available. Returns a new SSLSocket representing the stream.
- *
- * Raises OpenSSL::SSL::SSLError on failure.
+ *    ssl.ssl_accept_stream -> SSLSocket or :wait_readable
  */
 static VALUE
 ossl_ssl_accept_stream(VALUE self)
 {
     SSL *ssl, *stream_ssl;
-    VALUE io = rb_attr_get(self, id_io);
-
-    GetSSL(self, ssl);
-
-    /*
-     * Use NO_BLOCK flag and retry in a loop. We treat any NULL return as
-     * "not ready" and wait for the socket to become readable, rather than
-     * checking SSL_get_error(), because SSL_get_error() returns incorrect
-     * error codes for SSL_accept_stream (it stalls instead of returning a
-     * retryable error).
-     */
-    while ((stream_ssl = SSL_accept_stream(ssl, SSL_ACCEPT_STREAM_NO_BLOCK)) == NULL) {
-        io_wait_readable(io, ssl);
-    }
-
-    return ossl_ssl_wrap_stream(self, stream_ssl);
-}
-
-/*
- * call-seq:
- *    ssl.accept_stream_nonblock([opts]) => SSLSocket or :wait_readable
- *
- * Accepts an incoming QUIC stream from the peer without blocking. Returns a
- * new SSLSocket if a stream is available, or raises IO::WaitReadable if none
- * is ready.
- *
- * By specifying a keyword argument _exception_ to +false+, you can indicate
- * that accept_stream_nonblock should not raise an IO::WaitReadable exception,
- * but return the symbol +:wait_readable+ instead.
- */
-static VALUE
-ossl_ssl_accept_stream_nonblock(int argc, VALUE *argv, VALUE self)
-{
-    SSL *ssl, *stream_ssl;
-    VALUE opts;
-
-    rb_scan_args(argc, argv, "0:", &opts);
 
     GetSSL(self, ssl);
     stream_ssl = SSL_accept_stream(ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
-    if (!stream_ssl) {
-        if (no_exception_p(opts)) return sym_wait_readable;
-        ossl_raise(eSSLErrorWaitReadable, "accept_stream would block");
-    }
+    if (!stream_ssl)
+        return sym_wait_readable;
 
     SSL_set_blocking_mode(stream_ssl, 0);
     SSL_set_default_stream_mode(stream_ssl, SSL_DEFAULT_STREAM_MODE_NONE);
@@ -3180,7 +3090,7 @@ ossl_ssl_new_listener(int argc, VALUE *argv, VALUE klass)
     if (!listener)
         ossl_raise(eSSLError, "SSL_new_listener");
 
-    listener_obj = TypedData_Wrap_Struct(cSSLSocket, &ossl_ssl_type, NULL);
+    listener_obj = TypedData_Wrap_Struct(cQUICSocket, &ossl_ssl_type, NULL);
     RTYPEDDATA_DATA(listener_obj) = listener;
     SSL_set_ex_data(listener, ossl_ssl_ex_ptr_idx, (void *)listener_obj);
 
@@ -3203,7 +3113,7 @@ ossl_ssl_wrap_connection(VALUE self, SSL *conn_ssl)
 {
     VALUE conn_obj;
 
-    conn_obj = TypedData_Wrap_Struct(cSSLSocket, &ossl_ssl_type, NULL);
+    conn_obj = TypedData_Wrap_Struct(cQUICSocket, &ossl_ssl_type, NULL);
     RTYPEDDATA_DATA(conn_obj) = conn_ssl;
     SSL_set_ex_data(conn_ssl, ossl_ssl_ex_ptr_idx, (void *)conn_obj);
     SSL_set_blocking_mode(conn_ssl, 0);
@@ -3219,62 +3129,17 @@ ossl_ssl_wrap_connection(VALUE self, SSL *conn_ssl)
 
 /*
  * call-seq:
- *    ssl.accept_connection => SSLSocket
- *
- * Accepts an incoming QUIC connection from the listener. Blocks until a
- * connection is available. Returns a new SSLSocket representing the connection.
- *
- * Raises OpenSSL::SSL::SSLError on failure.
+ *    ssl.ssl_accept_connection -> SSLSocket or :wait_readable
  */
 static VALUE
 ossl_ssl_accept_connection(VALUE self)
 {
     SSL *ssl, *conn_ssl;
-    VALUE io = rb_attr_get(self, id_io);
-
-    GetSSL(self, ssl);
-
-    /*
-     * Use NO_BLOCK flag and retry in a loop. We treat any NULL return as
-     * "not ready" and wait for the socket to become readable, rather than
-     * checking SSL_get_error(), because SSL_get_error() returns incorrect
-     * error codes for SSL_accept_connection (it returns "conn use only"
-     * instead of a retryable error).
-     */
-    while ((conn_ssl = SSL_accept_connection(ssl, SSL_ACCEPT_CONNECTION_NO_BLOCK)) == NULL) {
-        io_wait_readable(io, ssl);
-    }
-
-    return ossl_ssl_wrap_connection(self, conn_ssl);
-}
-
-/*
- * call-seq:
- *    ssl.accept_connection_nonblock([opts]) => SSLSocket or :wait_readable
- *
- * Accepts an incoming QUIC connection from the listener without blocking.
- * Returns a new SSLSocket if a connection is available, or raises
- * IO::WaitReadable if none is ready.
- *
- * By specifying a keyword argument _exception_ to +false+, you can indicate
- * that accept_connection_nonblock should not raise an IO::WaitReadable
- * exception, but return the symbol +:wait_readable+ instead.
- */
-static VALUE
-ossl_ssl_accept_connection_nonblock(int argc, VALUE *argv, VALUE self)
-{
-    SSL *ssl, *conn_ssl;
-    VALUE opts;
-
-    rb_scan_args(argc, argv, "0:", &opts);
 
     GetSSL(self, ssl);
     conn_ssl = SSL_accept_connection(ssl, SSL_ACCEPT_CONNECTION_NO_BLOCK);
-    if (!conn_ssl) {
-        if (no_exception_p(opts))
-            return sym_wait_readable;
-        ossl_raise(eSSLErrorWaitReadable, "accept_connection would block");
-    }
+    if (!conn_ssl)
+        return sym_wait_readable;
 
     return ossl_ssl_wrap_connection(self, conn_ssl);
 }
@@ -4030,34 +3895,33 @@ Init_ossl_ssl(void)
     rb_define_method(cSSLSocket, "group", ossl_ssl_get_group, 0);
 #endif
 
+    cQUICSocket = rb_define_class_under(mSSL, "QUICSocket", cSSLSocket);
 #ifdef OSSL_USE_QUIC
-    rb_define_method(cSSLSocket, "new_stream", ossl_ssl_new_stream, -1);
-    rb_define_method(cSSLSocket, "accept_stream", ossl_ssl_accept_stream, 0);
-    rb_define_method(cSSLSocket, "accept_stream_nonblock", ossl_ssl_accept_stream_nonblock, -1);
-    rb_define_method(cSSLSocket, "stream_conclude", ossl_ssl_stream_conclude, 0);
-    rb_define_method(cSSLSocket, "stream_id", ossl_ssl_stream_id, 0);
-    rb_define_method(cSSLSocket, "handle_events", ossl_ssl_handle_events, 0);
-    rb_define_method(cSSLSocket, "net_read_desired?", ossl_ssl_net_read_desired, 0);
-    rb_define_method(cSSLSocket, "net_write_desired?", ossl_ssl_net_write_desired, 0);
-    rb_define_method(cSSLSocket, "event_timeout", ossl_ssl_event_timeout, 0);
-    rb_define_method(cSSLSocket, "connection?", ossl_ssl_is_connection, 0);
-    rb_define_method(cSSLSocket, "init_finished?", ossl_ssl_is_init_finished, 0);
+    rb_define_method(cQUICSocket, "new_stream", ossl_ssl_new_stream, -1);
+    rb_define_private_method(cQUICSocket, "ssl_accept_stream", ossl_ssl_accept_stream, 0);
+    rb_define_method(cQUICSocket, "stream_conclude", ossl_ssl_stream_conclude, 0);
+    rb_define_method(cQUICSocket, "stream_id", ossl_ssl_stream_id, 0);
+    rb_define_method(cQUICSocket, "handle_events", ossl_ssl_handle_events, 0);
+    rb_define_method(cQUICSocket, "net_read_desired?", ossl_ssl_net_read_desired, 0);
+    rb_define_method(cQUICSocket, "net_write_desired?", ossl_ssl_net_write_desired, 0);
+    rb_define_method(cQUICSocket, "event_timeout", ossl_ssl_event_timeout, 0);
+    rb_define_method(cQUICSocket, "connection?", ossl_ssl_is_connection, 0);
+    rb_define_method(cQUICSocket, "init_finished?", ossl_ssl_is_init_finished, 0);
 
     /* Create a unidirectional stream */
     rb_define_const(mSSL, "STREAM_FLAG_UNI", UINT2NUM(SSL_STREAM_FLAG_UNI));
     /* Do not block when creating a stream */
     rb_define_const(mSSL, "STREAM_FLAG_NO_BLOCK", UINT2NUM(SSL_STREAM_FLAG_NO_BLOCK));
-    rb_define_singleton_method(cSSLSocket, "new_listener", ossl_ssl_new_listener, -1);
-    rb_define_method(cSSLSocket, "accept_connection", ossl_ssl_accept_connection, 0);
-    rb_define_method(cSSLSocket, "accept_connection_nonblock", ossl_ssl_accept_connection_nonblock, -1);
-    rb_define_method(cSSLSocket, "listen", ossl_ssl_listen, 0);
-    rb_define_method(cSSLSocket, "accept_connection_queue_len", ossl_ssl_accept_connection_queue_len, 0);
+    rb_define_singleton_method(cQUICSocket, "new_listener", ossl_ssl_new_listener, -1);
+    rb_define_private_method(cQUICSocket, "ssl_accept_connection", ossl_ssl_accept_connection, 0);
+    rb_define_method(cQUICSocket, "listen", ossl_ssl_listen, 0);
+    rb_define_method(cQUICSocket, "accept_connection_queue_len", ossl_ssl_accept_connection_queue_len, 0);
 
-    rb_define_method(cSSLSocket, "incoming_stream_policy=", ossl_ssl_set_incoming_stream_policy, 1);
+    rb_define_method(cQUICSocket, "incoming_stream_policy=", ossl_ssl_set_incoming_stream_policy, 1);
     rb_define_const(mSSL, "INCOMING_STREAM_POLICY_AUTO", INT2NUM(SSL_INCOMING_STREAM_POLICY_AUTO));
     rb_define_const(mSSL, "INCOMING_STREAM_POLICY_ACCEPT", INT2NUM(SSL_INCOMING_STREAM_POLICY_ACCEPT));
     rb_define_const(mSSL, "INCOMING_STREAM_POLICY_REJECT", INT2NUM(SSL_INCOMING_STREAM_POLICY_REJECT));
-    rb_define_method(cSSLSocket, "stream_read_state", ossl_ssl_stream_read_state, 0);
+    rb_define_method(cQUICSocket, "stream_read_state", ossl_ssl_stream_read_state, 0);
     rb_define_const(mSSL, "SSL_STREAM_STATE_NONE",         INT2NUM(SSL_STREAM_STATE_NONE));
     rb_define_const(mSSL, "SSL_STREAM_STATE_OK",           INT2NUM(SSL_STREAM_STATE_OK));
     rb_define_const(mSSL, "SSL_STREAM_STATE_WRONG_DIR",    INT2NUM(SSL_STREAM_STATE_WRONG_DIR));

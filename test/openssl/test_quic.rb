@@ -3,7 +3,7 @@ require_relative "utils"
 
 if defined?(OpenSSL::SSL)
 
-class OpenSSL::TestQUIC < Test::Unit::TestCase
+class OpenSSL::TestQUIC < OpenSSL::TestCase
   QUIC_SUPPORTED = OpenSSL::SSL::SSLContext.respond_to?(:quic)
 
   def test_quic_context_client
@@ -51,8 +51,8 @@ class OpenSSL::TestQUIC < Test::Unit::TestCase
     udp = UDPSocket.new
     begin
       udp.connect("127.0.0.1", 12345)
-      ssl = OpenSSL::SSL::SSLSocket.new(udp, ctx)
-      assert ssl, "SSLSocket should be available"
+      ssl = OpenSSL::SSL::QUICSocket.new(udp, ctx)
+      assert ssl, "QUICSocket should be available"
     ensure
       udp.close rescue nil
     end
@@ -68,7 +68,7 @@ class OpenSSL::TestQUIC < Test::Unit::TestCase
   # --- Listener / server-side tests (OpenSSL 3.5+) ---
 
   LISTENER_SUPPORTED = QUIC_SUPPORTED &&
-    OpenSSL::SSL::SSLSocket.respond_to?(:new_listener)
+    OpenSSL::SSL::QUICSocket.respond_to?(:new_listener)
 
   def test_new_listener_creates_socket
     pend "QUIC listener not supported" unless LISTENER_SUPPORTED
@@ -77,8 +77,8 @@ class OpenSSL::TestQUIC < Test::Unit::TestCase
     udp = UDPSocket.new
     begin
       udp.bind("127.0.0.1", 0)
-      listener = OpenSSL::SSL::SSLSocket.new_listener(udp, context: ctx)
-      assert listener, "SSLSocket listener should be available"
+      listener = OpenSSL::SSL::QUICSocket.new_listener(udp, context: ctx)
+      assert listener, "QUICSocket listener should be available"
     ensure
       udp.close rescue nil
     end
@@ -91,7 +91,7 @@ class OpenSSL::TestQUIC < Test::Unit::TestCase
     udp = UDPSocket.new
     begin
       udp.bind("127.0.0.1", 0)
-      listener = OpenSSL::SSL::SSLSocket.new_listener(udp, context: ctx)
+      listener = OpenSSL::SSL::QUICSocket.new_listener(udp, context: ctx)
       listener.listen
       result = listener.accept_connection_nonblock(exception: false)
       assert_equal :wait_readable, result
@@ -107,7 +107,7 @@ class OpenSSL::TestQUIC < Test::Unit::TestCase
     udp = UDPSocket.new
     begin
       udp.bind("127.0.0.1", 0)
-      listener = OpenSSL::SSL::SSLSocket.new_listener(udp, context: ctx)
+      listener = OpenSSL::SSL::QUICSocket.new_listener(udp, context: ctx)
       listener.listen
       assert_raise(OpenSSL::SSL::SSLErrorWaitReadable) do
         listener.accept_connection_nonblock
