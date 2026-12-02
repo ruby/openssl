@@ -2925,9 +2925,13 @@ static VALUE
 ossl_ssl_stream_conclude(VALUE self)
 {
     SSL *ssl;
+    int ret;
 
     GetSSL(self, ssl);
-    if (!SSL_stream_conclude(ssl, 0))
+    ssl_call_begin(self);
+    ret = SSL_stream_conclude(ssl, 0);
+    ssl_call_end(self);
+    if (!ret)
         ossl_raise(eSSLError, "SSL_stream_conclude");
 
     return self;
@@ -2961,9 +2965,13 @@ static VALUE
 ossl_ssl_handle_events(VALUE self)
 {
     SSL *ssl;
+    int ret;
 
     GetSSL(self, ssl);
-    if (!SSL_handle_events(ssl))
+    ssl_call_begin(self);
+    ret = SSL_handle_events(ssl);
+    ssl_call_end(self);
+    if (!ret)
         ossl_raise(eSSLError, "SSL_handle_events");
 
     return Qnil;
@@ -3137,7 +3145,13 @@ ossl_ssl_accept_connection(VALUE self)
     SSL *ssl, *conn_ssl;
 
     GetSSL(self, ssl);
+    ssl_call_begin(self);
     conn_ssl = SSL_accept_connection(ssl, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    if (conn_ssl && ossl_cb_state_get()) {
+        SSL_free(conn_ssl);
+        conn_ssl = NULL;
+    }
+    ssl_call_end(self);
     if (!conn_ssl)
         return sym_wait_readable;
 
