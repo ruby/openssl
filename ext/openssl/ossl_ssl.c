@@ -2910,7 +2910,6 @@ ossl_ssl_accept_stream(VALUE self)
         return sym_wait_readable;
 
     SSL_set_blocking_mode(stream_ssl, 0);
-    SSL_set_default_stream_mode(stream_ssl, SSL_DEFAULT_STREAM_MODE_NONE);
 
     return ossl_ssl_wrap_stream(self, stream_ssl);
 }
@@ -3107,7 +3106,6 @@ ossl_ssl_new_listener(int argc, VALUE *argv, VALUE klass)
     if (!SSL_set_fd(listener, TO_SOCKET(rb_io_descriptor(v_io))))
         ossl_raise(eSSLError, "SSL_set_fd");
     SSL_set_blocking_mode(listener, 0);
-    SSL_set_default_stream_mode(listener, SSL_DEFAULT_STREAM_MODE_NONE);
 
     rb_ivar_set(listener_obj, id_io, v_io);
     rb_ivar_set(listener_obj, id_i_context, v_ctx);
