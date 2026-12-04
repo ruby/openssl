@@ -36,7 +36,8 @@ VALUE cSSLSocket;
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
 
-static ID id_call, id_npn_protocols_encoded, id_each, id_original_context;
+static ID id_call, id_npn_protocols_encoded, id_each, id_original_context,
+          id_io;
 static VALUE sym_wait_readable, sym_wait_writable;
 
 static ID id_i_cert_store, id_i_ca_file, id_i_ca_path, id_i_verify_mode,
@@ -47,7 +48,7 @@ static ID id_i_cert_store, id_i_ca_file, id_i_ca_path, id_i_verify_mode,
           id_i_session_remove_cb, id_i_npn_select_cb, id_i_npn_protocols,
           id_i_alpn_select_cb, id_i_alpn_protocols, id_i_servername_cb,
           id_i_verify_hostname, id_i_keylog_cb, id_i_tmp_dh_callback;
-static ID id_i_io, id_i_context, id_i_hostname, id_i_sync_close;
+static ID id_i_context, id_i_hostname, id_i_sync_close;
 
 static int ossl_ssl_ex_ptr_idx;
 static int ossl_sslctx_ex_ptr_idx;
@@ -110,8 +111,10 @@ ossl_sslctx_s_alloc(VALUE klass)
     return obj;
 }
 
+static void ssl_unset_fd_if_closed(const SSL *ssl);
+
 static int
-ssl_cb_call(VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
+ssl_cb_call(const SSL *ssl, VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
 {
     struct ossl_err_state es;
     int state;
@@ -122,6 +125,7 @@ ssl_cb_call(VALUE (*func)(VALUE args), VALUE args, VALUE *ret)
     }
     ossl_err_state_save(&es);
     *ret = rb_protect(func, args, &state);
+    ssl_unset_fd_if_closed(ssl);
     ossl_err_state_restore(&es);
     if (state) {
         ossl_cb_state_set(state);
@@ -183,7 +187,7 @@ ossl_client_cert_cb(SSL *ssl, X509 **x509, EVP_PKEY **pkey)
     struct client_cert_cb_args args = { ssl, x509, pkey };
     VALUE ret;
 
-    if (!ssl_cb_call(ossl_call_client_cert_cb, (VALUE)&args, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_client_cert_cb, (VALUE)&args, &ret))
         return -1;
     return RTEST(ret);
 }
@@ -224,7 +228,7 @@ ossl_tmp_dh_callback(SSL *ssl, int is_export, int keylength)
     struct tmp_dh_callback_args args = {rb_ssl, is_export, keylength};
     VALUE ret;
 
-    if (!ssl_cb_call(ossl_call_tmp_dh_callback, (VALUE)&args, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_tmp_dh_callback, (VALUE)&args, &ret))
         return NULL;
     return (DH *)ret;
 }
@@ -256,6 +260,7 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
 {
     VALUE cb, ssl_obj, sslctx_obj, verify_hostname, ret;
     SSL *ssl;
+    int ok;
 
     ssl = X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
     ssl_obj = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
@@ -265,7 +270,8 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
 
     if (preverify_ok && RTEST(verify_hostname) && !SSL_is_server(ssl) &&
         !X509_STORE_CTX_get_error_depth(ctx)) {
-        if (!ssl_cb_call(call_verify_certificate_identity, (VALUE)ctx, &ret))
+        if (!ssl_cb_call(ssl, call_verify_certificate_identity, (VALUE)ctx,
+                         &ret))
             return 0;
         if (ret != Qtrue) {
             preverify_ok = 0;
@@ -273,7 +279,9 @@ ossl_ssl_verify_callback(int preverify_ok, X509_STORE_CTX *ctx)
         }
     }
 
-    return ossl_verify_cb_call(cb, preverify_ok, ctx);
+    ok = ossl_verify_cb_call(cb, preverify_ok, ctx);
+    ssl_unset_fd_if_closed(ssl);
+    return ok;
 }
 
 struct sess_get_cb_args {
@@ -314,7 +322,7 @@ ossl_sslctx_session_get_cb(SSL *ssl, const unsigned char *buf, int len, int *cop
     VALUE ret;
 
     OSSL_Debug("SSL SESSION get callback entered");
-    if (!ssl_cb_call(ossl_call_session_get_cb, (VALUE)&args, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_session_get_cb, (VALUE)&args, &ret))
         return NULL;
     if (!ret)
         return NULL;
@@ -355,7 +363,7 @@ ossl_sslctx_session_new_cb(SSL *ssl, SSL_SESSION *sess)
     VALUE ret;
 
     OSSL_Debug("SSL SESSION new callback entered");
-    (void)ssl_cb_call(ossl_call_session_new_cb, (VALUE)&args, &ret);
+    (void)ssl_cb_call(ssl, ossl_call_session_new_cb, (VALUE)&args, &ret);
 
     /*
      * return 0 which means to OpenSSL that the session is still
@@ -407,7 +415,7 @@ ossl_sslctx_keylog_cb(const SSL *ssl, const char *line)
     args.ssl_obj = ssl_obj;
     args.line = line;
 
-    (void)ssl_cb_call(ossl_call_keylog_cb, (VALUE)&args, &ret);
+    (void)ssl_cb_call(ssl, ossl_call_keylog_cb, (VALUE)&args, &ret);
 }
 #endif
 
@@ -506,7 +514,7 @@ ssl_servername_cb(SSL *ssl, int *ad, void *arg)
 {
     VALUE ret;
 
-    if (!ssl_cb_call(ossl_call_servername_cb, (VALUE)ssl, &ret))
+    if (!ssl_cb_call(ssl, ossl_call_servername_cb, (VALUE)ssl, &ret))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
 
     return SSL_TLSEXT_ERR_OK;
@@ -539,7 +547,7 @@ ssl_info_cb(const SSL *ssl, int where, int val)
     VALUE ret;
 
     if (where & SSL_CB_HANDSHAKE_START && SSL_is_server(ssl)) {
-        (void)ssl_cb_call(call_renegotiation_cb, (VALUE)&args, &ret);
+        (void)ssl_cb_call(ssl, call_renegotiation_cb, (VALUE)&args, &ret);
     }
 }
 
@@ -610,7 +618,7 @@ ssl_npn_select_cb_common(SSL *ssl, VALUE cb, const unsigned char **out,
     args.in = in;
     args.inlen = inlen;
 
-    if (!ssl_cb_call(npn_select_cb_common_i, (VALUE)&args, &selected))
+    if (!ssl_cb_call(ssl, npn_select_cb_common_i, (VALUE)&args, &selected))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
 
     *out = (unsigned char *)RSTRING_PTR(selected);
@@ -1780,28 +1788,6 @@ ossl_ssl_s_alloc(VALUE klass)
     return TypedData_Wrap_Struct(klass, &ossl_ssl_type, NULL);
 }
 
-static VALUE
-peer_ip_address(VALUE io)
-{
-    VALUE remote_address = rb_funcall(io, rb_intern("remote_address"), 0);
-
-    return rb_funcall(remote_address, rb_intern("inspect_sockaddr"), 0);
-}
-
-static VALUE
-fallback_peer_ip_address(VALUE self, VALUE exc)
-{
-    return rb_str_new_cstr("(null)");
-}
-
-static VALUE
-peeraddr_ip_str(VALUE self)
-{
-    VALUE io = rb_attr_get(self, id_i_io);
-    return rb_rescue2(peer_ip_address, io, fallback_peer_ip_address, Qnil,
-                      rb_eSystemCallError, (VALUE)0);
-}
-
 /*
  * call-seq:
  *    SSLSocket.new(io) => aSSLSocket
@@ -1853,7 +1839,7 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     ossl_sslctx_setup(v_ctx);
 
     Check_Type(io, T_FILE);
-    rb_ivar_set(self, id_i_io, io);
+    rb_ivar_set(self, id_io, io);
 
     ssl = SSL_new(ctx);
     if (!ssl)
@@ -1866,6 +1852,19 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     rb_call_super(0, NULL);
 
     return self;
+}
+
+/*
+ * call-seq:
+ *    ssl.io -> io
+ *    ssl.to_io -> io
+ *
+ * Returns the underlying IO object.
+ */
+static VALUE
+ossl_ssl_get_io(VALUE self)
+{
+    return rb_attr_get(self, id_io);
 }
 
 #ifndef HAVE_RB_IO_DESCRIPTOR
@@ -1890,7 +1889,7 @@ ossl_ssl_setup(VALUE self)
     if (ssl_started(ssl))
         return Qtrue;
 
-    io = rb_attr_get(self, id_i_io);
+    io = ossl_ssl_get_io(self);
     GetOpenFile(io, fptr);
     rb_io_check_readable(fptr);
     rb_io_check_writable(fptr);
@@ -1901,9 +1900,30 @@ ossl_ssl_setup(VALUE self)
     return Qtrue;
 }
 
+#ifndef HAVE_RB_IO_CLOSED_P
+static VALUE
+rb_io_closed_p(VALUE io)
+{
+    return RFILE(io)->fptr->fd < 0 ? Qtrue : Qfalse;
+}
+#endif
+
+static void
+ssl_unset_fd_if_closed(const SSL *ssl)
+{
+    VALUE self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    VALUE io = ossl_ssl_get_io(self);
+
+    if (RTEST(rb_io_closed_p(io))) {
+        BIO *bio = SSL_get_rbio(ssl);
+        BIO_set_fd(bio, -1, BIO_NOCLOSE);
+    }
+}
+
 static void
 ssl_call_begin(VALUE self)
 {
+    (void)rb_io_descriptor(ossl_ssl_get_io(self));
     ossl_cb_state_begin();
 }
 
@@ -1926,6 +1946,28 @@ ssl_call_end(VALUE self)
     }
 
     return saved_errno;
+}
+
+static VALUE
+peer_ip_address(VALUE io)
+{
+    VALUE remote_address = rb_funcall(io, rb_intern("remote_address"), 0);
+
+    return rb_funcall(remote_address, rb_intern("inspect_sockaddr"), 0);
+}
+
+static VALUE
+fallback_peer_ip_address(VALUE self, VALUE exc)
+{
+    return rb_str_new_cstr("(null)");
+}
+
+static VALUE
+peeraddr_ip_str(VALUE self)
+{
+    VALUE io = ossl_ssl_get_io(self);
+    return rb_rescue2(peer_ip_address, io, fallback_peer_ip_address, Qnil,
+                      rb_eSystemCallError, (VALUE)0);
 }
 
 static VALUE
@@ -3101,6 +3143,8 @@ Init_ossl_ssl(void)
     rb_define_alloc_func(cSSLSocket, ossl_ssl_s_alloc);
     rb_define_method(cSSLSocket, "initialize", ossl_ssl_initialize, -1);
     rb_undef_method(cSSLSocket, "initialize_copy");
+    rb_define_method(cSSLSocket, "io", ossl_ssl_get_io, 0);
+    rb_define_alias(cSSLSocket, "to_io", "io");
     rb_define_private_method(cSSLSocket, "ssl_connect", ossl_ssl_connect, 0);
     rb_define_private_method(cSSLSocket, "ssl_accept", ossl_ssl_accept, 0);
     rb_define_private_method(cSSLSocket, "string_new_capacity", ossl_ssl_string_new_capacity, 1);
@@ -3293,6 +3337,7 @@ Init_ossl_ssl(void)
     id_npn_protocols_encoded = rb_intern_const("npn_protocols_encoded");
     id_each = rb_intern_const("each");
     id_original_context = rb_intern_const("original_context");
+    id_io = rb_intern_const("io");
 
 #define DefIVarID(name) do \
     id_i_##name = rb_intern_const("@"#name); while (0)
@@ -3323,7 +3368,6 @@ Init_ossl_ssl(void)
     DefIVarID(keylog_cb);
     DefIVarID(tmp_dh_callback);
 
-    DefIVarID(io);
     DefIVarID(context);
     DefIVarID(hostname);
     DefIVarID(sync_close);
