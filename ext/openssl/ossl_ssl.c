@@ -18,6 +18,11 @@
 # define OSSL_USE_NEXTPROTONEG
 #endif
 
+/* The DTLS classes need SSL_get_event_timeout(), added in OpenSSL 3.2 */
+#if defined(HAVE_SSL_GET_EVENT_TIMEOUT) && !defined(OPENSSL_NO_DTLS)
+# define OSSL_USE_DTLS
+#endif
+
 #ifdef _WIN32
 #  define TO_SOCKET(s) _get_osfhandle(s)
 #else
@@ -32,12 +37,16 @@ VALUE mSSL;
 static VALUE eSSLError;
 static VALUE cSSLContext;
 VALUE cSSLSocket;
+#ifdef OSSL_USE_DTLS
+static VALUE cDTLSContext;
+static VALUE cDTLSSocket;
+#endif
 
 static VALUE eSSLErrorWaitReadable;
 static VALUE eSSLErrorWaitWritable;
 
 static ID id_call, id_npn_protocols_encoded, id_each, id_original_context,
-          id_io;
+          id_io, id_read_nonblock, id_write_nonblock, id_bio_rbuf, id_bio_wbuf;
 static VALUE sym_wait_readable, sym_wait_writable;
 
 static ID id_i_cert_store, id_i_ca_file, id_i_ca_path, id_i_verify_mode,
@@ -52,6 +61,9 @@ static ID id_i_context, id_i_hostname, id_i_sync_close;
 
 static int ossl_ssl_ex_ptr_idx;
 static int ossl_sslctx_ex_ptr_idx;
+
+static BIO_METHOD *ossl_ssl_bio_meth;
+static VALUE nonblock_kwargs;
 
 static void
 ossl_sslctx_mark(void *ptr)
@@ -88,7 +100,7 @@ static const rb_data_type_t ossl_sslctx_type = {
 };
 
 static VALUE
-ossl_sslctx_s_alloc(VALUE klass)
+sslctx_alloc(VALUE klass, const SSL_METHOD *method)
 {
     SSL_CTX *ctx;
     long mode = 0 |
@@ -98,7 +110,7 @@ ossl_sslctx_s_alloc(VALUE klass)
     VALUE obj;
 
     obj = TypedData_Wrap_Struct(klass, &ossl_sslctx_type, 0);
-    ctx = SSL_CTX_new(TLS_method());
+    ctx = SSL_CTX_new(method);
     if (!ctx) {
         ossl_raise(eSSLError, "SSL_CTX_new");
     }
@@ -110,6 +122,21 @@ ossl_sslctx_s_alloc(VALUE klass)
 
     return obj;
 }
+
+static VALUE
+ossl_sslctx_s_alloc(VALUE klass)
+{
+    return sslctx_alloc(klass, TLS_method());
+}
+
+#ifdef OSSL_USE_DTLS
+/* The SSL_METHOD is given to SSL_CTX_new(), so DTLSContext has its own */
+static VALUE
+ossl_dtlsctx_s_alloc(VALUE klass)
+{
+    return sslctx_alloc(klass, DTLS_method());
+}
+#endif
 
 static void ssl_unset_fd_if_closed(const SSL *ssl);
 
@@ -479,6 +506,16 @@ ossl_sslctx_add_extra_chain_cert_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, arg))
 }
 
 static VALUE ossl_sslctx_setup(VALUE self);
+
+static VALUE
+ssl_ctx_class(VALUE self)
+{
+#ifdef OSSL_USE_DTLS
+    if (rb_obj_is_kind_of(self, cDTLSSocket))
+        return cDTLSContext;
+#endif
+    return cSSLContext;
+}
 
 static VALUE
 ossl_call_servername_cb(VALUE arg)
@@ -939,6 +976,13 @@ parse_proto_version(VALUE str)
         { "TLS1_1", TLS1_1_VERSION },
         { "TLS1_2", TLS1_2_VERSION },
         { "TLS1_3", TLS1_3_VERSION },
+#ifdef OSSL_USE_DTLS
+        { "DTLS1", DTLS1_VERSION },
+        { "DTLS1_2", DTLS1_2_VERSION },
+# ifdef DTLS1_3_VERSION
+        { "DTLS1_3", DTLS1_3_VERSION },
+# endif
+#endif
     };
 
     if (NIL_P(str))
@@ -1794,8 +1838,11 @@ ossl_ssl_s_alloc(VALUE klass)
  *    SSLSocket.new(io, ctx) => aSSLSocket
  *    SSLSocket.new(io, ctx, sync_close:) => aSSLSocket
  *
- * Creates a new SSL socket from _io_ which must be a real IO object (not an
- * IO-like object that responds to read/write).
+ * Creates a new SSL socket from the underlying socket _io_ and the SSLContext
+ * _ctx_.
+ *
+ * _io_ is typically a TCPSocket or Socket from the socket library, but can be
+ * any object that behaves like an IO object. See below for details.
  *
  * If _ctx_ is provided the SSL Sockets initial params will be taken from
  * the context.
@@ -1808,6 +1855,20 @@ ossl_ssl_s_alloc(VALUE klass)
  *
  * This method will freeze the SSLContext if one is provided;
  * however, session management is still allowed in the frozen SSLContext.
+ *
+ * == Using an \IO-like object as the underlying socket
+ *
+ * As of version 4.1, _io_ must respond to at least the following methods,
+ * which must behave in the same way as the methods of IO with the same name:
+ *
+ * - <tt>write_nonblock(string, exception: false)</tt>
+ * - <tt>read_nonblock(maxlen, buffer, exception: false)</tt>
+ * - <tt>wait_readable(timeout)</tt>
+ * - <tt>wait_writable(timeout)</tt>
+ * - <tt>close</tt>
+ * - <tt>closed?</tt>
+ *
+ * Future versions may require _io_ to respond to more methods of IO.
  */
 static VALUE
 ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
@@ -1828,7 +1889,7 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     ossl_want_uninitialized(self, &ossl_ssl_type);
 
     if (argc == 1)
-        v_ctx = rb_funcall(cSSLContext, rb_intern("new"), 0);
+        v_ctx = rb_funcall(ssl_ctx_class(self), rb_intern("new"), 0);
     if (kw_args[0] != Qundef) {
         rb_ivar_set(self, id_i_sync_close, kw_args[0]);
     }
@@ -1838,7 +1899,6 @@ ossl_ssl_initialize(int argc, VALUE *argv, VALUE self)
     rb_ivar_set(self, id_original_context, v_ctx);
     ossl_sslctx_setup(v_ctx);
 
-    Check_Type(io, T_FILE);
     rb_ivar_set(self, id_io, io);
 
     ssl = SSL_new(ctx);
@@ -1878,24 +1938,35 @@ io_descriptor_fallback(VALUE io)
 #define rb_io_descriptor io_descriptor_fallback
 #endif
 
+static BIO *ossl_ssl_bio_setup(SSL *ssl);
+
 static VALUE
 ossl_ssl_setup(VALUE self)
 {
     VALUE io;
     SSL *ssl;
-    rb_io_t *fptr;
 
     GetSSL(self, ssl);
     if (ssl_started(ssl))
         return Qtrue;
 
     io = ossl_ssl_get_io(self);
-    GetOpenFile(io, fptr);
-    rb_io_check_readable(fptr);
-    rb_io_check_writable(fptr);
-    rb_io_set_nonblock(fptr);
-    if (!SSL_set_fd(ssl, TO_SOCKET(rb_io_descriptor(io))))
-        ossl_raise(eSSLError, "SSL_set_fd");
+    if (RB_TYPE_P(io, T_FILE)) {
+        rb_io_t *fptr;
+        GetOpenFile(io, fptr);
+        rb_io_check_readable(fptr);
+        rb_io_check_writable(fptr);
+        rb_io_set_nonblock(fptr);
+        if (!SSL_set_fd(ssl, TO_SOCKET(rb_io_descriptor(io))))
+            ossl_raise(eSSLError, "SSL_set_fd");
+    }
+    else {
+        rb_ivar_set(self, id_bio_rbuf, rb_str_buf_new(0));
+        rb_ivar_set(self, id_bio_wbuf, rb_str_buf_new(0));
+
+        BIO *bio = ossl_ssl_bio_setup(ssl);
+        SSL_set_bio(ssl, bio, bio);
+    }
 
     return Qtrue;
 }
@@ -1914,6 +1985,8 @@ ssl_unset_fd_if_closed(const SSL *ssl)
     VALUE self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
     VALUE io = ossl_ssl_get_io(self);
 
+    if (!RB_TYPE_P(io, T_FILE))
+        return;
     if (RTEST(rb_io_closed_p(io))) {
         BIO *bio = SSL_get_rbio(ssl);
         BIO_set_fd(bio, -1, BIO_NOCLOSE);
@@ -1923,7 +1996,9 @@ ssl_unset_fd_if_closed(const SSL *ssl)
 static void
 ssl_call_begin(VALUE self)
 {
-    (void)rb_io_descriptor(ossl_ssl_get_io(self));
+    VALUE io = ossl_ssl_get_io(self);
+    if (RB_TYPE_P(io, T_FILE))
+        (void)rb_io_descriptor(io);
     ossl_cb_state_begin();
 }
 
@@ -1966,8 +2041,7 @@ static VALUE
 peeraddr_ip_str(VALUE self)
 {
     VALUE io = ossl_ssl_get_io(self);
-    return rb_rescue2(peer_ip_address, io, fallback_peer_ip_address, Qnil,
-                      rb_eSystemCallError, (VALUE)0);
+    return rb_rescue(peer_ip_address, io, fallback_peer_ip_address, Qnil);
 }
 
 static VALUE
@@ -2739,6 +2813,288 @@ ossl_ssl_get_group(VALUE self)
 }
 #endif
 
+#ifdef OSSL_USE_DTLS
+/*
+ * call-seq:
+ *    ssl.event_timeout -> Float or nil
+ *
+ * Returns the number of seconds after which #handle_events should be called,
+ * or +nil+ if no timer is running.
+ *
+ * See also the man page SSL_get_event_timeout(3).
+ */
+static VALUE
+ossl_ssl_get_event_timeout(VALUE self)
+{
+    SSL *ssl;
+    struct timeval tv;
+    int is_infinite;
+
+    GetSSL(self, ssl);
+    if (!SSL_get_event_timeout(ssl, &tv, &is_infinite))
+        ossl_raise(eSSLError, "SSL_get_event_timeout");
+    if (is_infinite)
+        return Qnil;
+    return DBL2NUM((double)tv.tv_sec + (double)tv.tv_usec / 1000000.0);
+}
+
+/*
+ * call-seq:
+ *    ssl.handle_events -> nil
+ *
+ * Sends the handshake messages that the peer has not answered again, if the
+ * timer reported by #event_timeout has expired. Otherwise, does nothing.
+ *
+ * This method does not block. SSLError is raised if SSL_handle_events()
+ * fails. This is the case when the peer still has not answered after a
+ * number of retransmissions, and may also be the case when the underlying
+ * socket is not ready to send the messages.
+ *
+ * See also the man page SSL_handle_events(3).
+ */
+static VALUE
+ossl_ssl_handle_events(VALUE self)
+{
+    SSL *ssl;
+    int ret;
+
+    GetSSL(self, ssl);
+    ssl_call_begin(self);
+    ret = SSL_handle_events(ssl);
+    ssl_call_end(self);
+    if (!ret)
+        ossl_raise(eSSLError, "SSL_handle_events");
+    return Qnil;
+}
+#endif /* OSSL_USE_DTLS */
+
+/*
+ * ossl_ssl_bio_meth
+ */
+static BIO *
+ossl_ssl_bio_setup(SSL *ssl)
+{
+    BIO *bio = BIO_new(ossl_ssl_bio_meth);
+    if (!bio)
+        ossl_raise(eOSSLError, "BIO_new");
+
+    BIO_set_data(bio, ssl);
+    BIO_set_init(bio, 1);
+    return bio;
+}
+
+struct bio_call_args {
+    int state_orig;
+    VALUE (*func)(VALUE);
+    VALUE args;
+};
+
+static VALUE
+bio_call_jump(VALUE args_)
+{
+    struct bio_call_args *args = (void *)args_;
+    rb_jump_tag(args->state_orig);
+}
+
+static VALUE
+bio_call_rescue(VALUE args_, VALUE exc)
+{
+    struct bio_call_args *args = (void *)args_;
+    return args->func(args->args);
+}
+
+static VALUE
+bio_call_pending(VALUE args_)
+{
+    return rb_rescue(bio_call_jump, args_, bio_call_rescue, args_);
+}
+
+/*
+ * BIO functions may be called by OpenSSL when something has already gone
+ * wrong, such as when a Ruby callback registered to SSLContext raised an
+ * exception or was interrupted by Thread#kill.
+ *
+ * Here, we execute func(args) when a jump is already pending, but only if it
+ * is an ordinary StandardError, because we don't want to swallow a fatal like
+ * Thread#kill.
+ */
+static int
+bio_call(VALUE (*func)(VALUE), VALUE args)
+{
+    struct ossl_err_state es;
+    int state, state_orig = ossl_cb_state_get();
+
+    ossl_err_state_save(&es);
+    if (!state_orig) {
+        rb_protect(func, args, &state);
+        if (state)
+            ossl_cb_state_set(state);
+    }
+    else {
+        struct bio_call_args pargs = { state_orig, func, args };
+        ossl_cb_state_end();
+        ossl_cb_state_begin();
+        rb_protect(bio_call_pending, (VALUE)&pargs, &state);
+        ossl_cb_state_set(state ? state : state_orig);
+    }
+    ossl_err_state_restore(&es);
+
+    errno = 0;
+#ifdef _WIN32
+    WSASetLastError(0);
+#endif
+    return !state;
+}
+
+struct bwrite_args {
+    BIO *bio;
+    const char *data;
+    int dlen;
+    int ret;
+};
+
+static VALUE
+bio_bwrite0(VALUE args_)
+{
+    struct bwrite_args *args = (void *)args_;
+    SSL *ssl;
+    VALUE self, io, buf, fargs[2], ret;
+
+    ssl = BIO_get_data(args->bio);
+    self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    io = ossl_ssl_get_io(self);
+
+    buf = rb_attr_get(self, id_bio_wbuf);
+    if ((rb_len_t)rb_str_capacity(buf) >= args->dlen)
+        rb_str_modify(buf);
+    else
+        rb_str_modify_expand(buf, args->dlen - RSTRING_LEN(buf));
+    memcpy(RSTRING_PTR(buf), args->data, args->dlen);
+    rb_str_set_len(buf, args->dlen);
+
+    fargs[0] = buf;
+    fargs[1] = nonblock_kwargs;
+    ret = rb_funcallv_kw(io, id_write_nonblock, 2, fargs, RB_PASS_KEYWORDS);
+
+    if (RB_INTEGER_TYPE_P(ret)) {
+        int len = NUM2INT(ret);
+        if (len < 0 || len > args->dlen)
+            rb_raise(rb_eTypeError, "write_nonblock wrote too much data");
+#ifdef OSSL_USE_DTLS
+        /* OpenSSL would send the rest as another datagram */
+        if (SSL_is_dtls(ssl) && len != args->dlen)
+            rb_raise(rb_eTypeError, "write_nonblock must write a whole "
+                     "datagram");
+#endif
+        args->ret = len;
+    }
+    else if (ret == sym_wait_readable) {
+        BIO_set_retry_read(args->bio);
+        args->ret = -1;
+    }
+    else if (ret == sym_wait_writable) {
+        BIO_set_retry_write(args->bio);
+        args->ret = -1;
+    }
+    else {
+        rb_raise(rb_eTypeError, "write_nonblock must return an Integer, "
+                 ":wait_readable, or :wait_writable");
+    }
+    return Qnil;
+}
+
+static int
+bio_bwrite(BIO *bio, const char *data, int dlen)
+{
+    struct bwrite_args args = { bio, data, dlen, -1 };
+    BIO_clear_retry_flags(bio);
+    if (bio_call(bio_bwrite0, (VALUE)&args))
+        return args.ret;
+    return -1;
+}
+
+struct bread_args {
+    BIO *bio;
+    char *data;
+    int dlen;
+    int ret;
+};
+
+static VALUE
+bio_bread0(VALUE args_)
+{
+    struct bread_args *args = (void *)args_;
+    SSL *ssl;
+    VALUE self, io, fargs[3], ret;
+
+    ssl = BIO_get_data(args->bio);
+    self = (VALUE)SSL_get_ex_data(ssl, ossl_ssl_ex_ptr_idx);
+    io = ossl_ssl_get_io(self);
+
+    fargs[0] = INT2NUM(args->dlen);
+    fargs[1] = rb_attr_get(self, id_bio_rbuf);
+    fargs[2] = nonblock_kwargs;
+    ret = rb_funcallv_kw(io, id_read_nonblock, 3, fargs, RB_PASS_KEYWORDS);
+
+    if (RB_TYPE_P(ret, T_STRING)) {
+        int len = RSTRING_LENINT(ret);
+        if (len > args->dlen)
+            rb_raise(rb_eTypeError, "read_nonblock returned too much data");
+        memcpy(args->data, RSTRING_PTR(ret), len);
+        args->ret = len;
+    }
+    else if (NIL_P(ret)) {
+#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+        /*
+         * Only needed for OpenSSL 3.x. OpenSSL 4.x will automatically handle
+         * it based on the return value of 0 in the BIO layer.
+         *
+         * OpenSSL 1.1.1, LibreSSL, and AWS-LC don't use BIO_eof().
+         */
+        BIO_set_flags(args->bio, BIO_FLAGS_IN_EOF);
+#endif
+        args->ret = 0;
+    }
+    else if (ret == sym_wait_readable) {
+        BIO_set_retry_read(args->bio);
+        args->ret = -1;
+    }
+    else if (ret == sym_wait_writable) {
+        BIO_set_retry_write(args->bio);
+        args->ret = -1;
+    }
+    else {
+        rb_raise(rb_eTypeError, "read_nonblock must return a String, nil, "
+                 ":wait_readable, or :wait_writable");
+    }
+    return Qnil;
+}
+
+static int
+bio_bread(BIO *bio, char *data, int dlen)
+{
+    struct bread_args args = { bio, data, dlen, -1 };
+    BIO_clear_retry_flags(bio);
+    if (bio_call(bio_bread0, (VALUE)&args))
+        return args.ret;
+    return -1;
+}
+
+static long
+bio_ctrl(BIO *bio, int cmd, long larg, void *parg)
+{
+    switch (cmd) {
+#if OSSL_OPENSSL_PREREQ(3, 0, 0) && !OSSL_OPENSSL_PREREQ(4, 0, 0)
+      case BIO_CTRL_EOF:
+        return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
+#endif
+      case BIO_CTRL_FLUSH:
+        return 1;
+      default:
+        return 0;
+    }
+}
+
 #endif /* !defined(OPENSSL_NO_SOCK) */
 
 void
@@ -3184,6 +3540,103 @@ Init_ossl_ssl(void)
     rb_define_method(cSSLSocket, "group", ossl_ssl_get_group, 0);
 #endif
 
+#ifdef OSSL_USE_DTLS
+    /*
+     * Document-class: OpenSSL::SSL::DTLSContext
+     *
+     * An SSLContext for DTLS, the variant of TLS that runs over a datagram
+     * transport such as UDP. It is used to create a DTLSSocket.
+     *
+     * The protocol versions are OpenSSL::SSL::DTLS1_2_VERSION and so on.
+     * #min_version= and #max_version= also take them as a Symbol such as
+     * +:DTLS1_2+. \OpenSSL ignores a TLS version given to a DTLSContext.
+     *
+     * DTLSContext and DTLSSocket are available with \OpenSSL 3.2 or later
+     * that has DTLS enabled. DTLS 1.3 needs \OpenSSL 4.1 or later.
+     *
+     * Support for DTLS was added in version 4.1 and is considered
+     * experimental.
+     */
+    cDTLSContext = rb_define_class_under(mSSL, "DTLSContext", cSSLContext);
+    rb_define_alloc_func(cDTLSContext, ossl_dtlsctx_s_alloc);
+
+    /*
+     * Document-class: OpenSSL::SSL::DTLSSocket
+     *
+     * An SSLSocket for DTLS. A DTLSSocket is the connection with one peer.
+     * It is created with a DTLSContext, which DTLSSocket.new creates if none
+     * is given.
+     *
+     *   ctx = OpenSSL::SSL::DTLSContext.new
+     *   udp = UDPSocket.new
+     *   udp.connect("192.0.2.1", 4433)
+     *   ssl = OpenSSL::SSL::DTLSSocket.new(udp, ctx)
+     *   ssl.connect
+     *   ssl.syswrite("ping")
+     *   ssl.sysread(2048) #=> "pong"
+     *
+     * == The underlying socket
+     *
+     * DTLSSocket.new takes a UDPSocket, or an IO-like object as described in
+     * SSLSocket.new. A UDPSocket must be connected to the peer, for #accept
+     * as well as for #connect. The methods of an IO-like object must do the
+     * following:
+     *
+     * - <tt>write_nonblock(string, exception: false)</tt> sends the whole
+     *   _string_ as one datagram and returns its size, or sends nothing and
+     *   returns +:wait_writable+. _string_ is reused for the next datagram,
+     *   so an object that keeps it must make a copy, as with
+     *   <tt>string.dup</tt>.
+     * - <tt>read_nonblock(maxlen, buffer, exception: false)</tt> returns one
+     *   datagram, or +:wait_readable+ if none has arrived.
+     * - <tt>wait_readable(timeout)</tt> and <tt>wait_writable(timeout)</tt>
+     *   return a falsy value if the object is not ready after _timeout_
+     *   seconds.
+     *
+     * An object that does not keep the boundaries of datagrams, such as a
+     * StringIO, cannot be used.
+     *
+     * == Retransmission
+     *
+     * DTLS sends its handshake messages again if the peer does not answer in
+     * time. #connect, #accept, #sysread, #syswrite, and the methods of
+     * OpenSSL::Buffering do this while they wait for the underlying socket.
+     * A program that uses the non-blocking methods must call #handle_events
+     * when #event_timeout seconds have passed, also after the handshake:
+     *
+     *   loop do
+     *     case ssl.connect_nonblock(exception: false)
+     *     when :wait_readable
+     *       udp.wait_readable(ssl.event_timeout)
+     *     when :wait_writable
+     *       udp.wait_writable(ssl.event_timeout)
+     *     else
+     *       break
+     *     end
+     *     ssl.handle_events
+     *   end
+     *
+     * == Reading and writing
+     *
+     * Nothing is buffered for writing, whatever #sync is. #syswrite sends
+     * its argument as one record in one datagram, and is the method to use
+     * where the boundary matters. #write sends one record for each argument:
+     * if one of them cannot be written, those before it have been sent and
+     * those after it are not. #puts, #print, and #printf send all their
+     * arguments in one record. An empty string sends nothing. A string that
+     * does not fit in a record, which holds 16384 bytes, is not split, and
+     * SSLError is raised.
+     *
+     * #sysread returns data from one record, and leaves what does not fit in
+     * the buffer for the next call. The reading methods of
+     * OpenSSL::Buffering, such as #read and #gets, treat the records as a
+     * stream of bytes. Records may be lost or arrive out of order.
+     */
+    cDTLSSocket = rb_define_class_under(mSSL, "DTLSSocket", cSSLSocket);
+    rb_define_method(cDTLSSocket, "event_timeout", ossl_ssl_get_event_timeout, 0);
+    rb_define_method(cDTLSSocket, "handle_events", ossl_ssl_handle_events, 0);
+#endif /* OSSL_USE_DTLS */
+
     rb_define_const(mSSL, "VERIFY_NONE", INT2NUM(SSL_VERIFY_NONE));
     rb_define_const(mSSL, "VERIFY_PEER", INT2NUM(SSL_VERIFY_PEER));
     rb_define_const(mSSL, "VERIFY_FAIL_IF_NO_PEER_CERT", INT2NUM(SSL_VERIFY_FAIL_IF_NO_PEER_CERT));
@@ -3329,6 +3782,16 @@ Init_ossl_ssl(void)
     rb_define_const(mSSL, "TLS1_2_VERSION", INT2NUM(TLS1_2_VERSION));
     /* TLS 1.3 */
     rb_define_const(mSSL, "TLS1_3_VERSION", INT2NUM(TLS1_3_VERSION));
+#ifdef OSSL_USE_DTLS
+    /* DTLS 1.0 */
+    rb_define_const(mSSL, "DTLS1_VERSION", INT2NUM(DTLS1_VERSION));
+    /* DTLS 1.2 */
+    rb_define_const(mSSL, "DTLS1_2_VERSION", INT2NUM(DTLS1_2_VERSION));
+# ifdef DTLS1_3_VERSION /* OpenSSL 4.1 */
+    /* DTLS 1.3 */
+    rb_define_const(mSSL, "DTLS1_3_VERSION", INT2NUM(DTLS1_3_VERSION));
+# endif
+#endif
 
     sym_wait_readable = ID2SYM(rb_intern_const("wait_readable"));
     sym_wait_writable = ID2SYM(rb_intern_const("wait_writable"));
@@ -3338,6 +3801,10 @@ Init_ossl_ssl(void)
     id_each = rb_intern_const("each");
     id_original_context = rb_intern_const("original_context");
     id_io = rb_intern_const("io");
+    id_read_nonblock = rb_intern_const("read_nonblock");
+    id_write_nonblock = rb_intern_const("write_nonblock");
+    id_bio_rbuf = rb_intern_const("bio_rbuf");
+    id_bio_wbuf = rb_intern_const("bio_wbuf");
 
 #define DefIVarID(name) do \
     id_i_##name = rb_intern_const("@"#name); while (0)
@@ -3371,5 +3838,25 @@ Init_ossl_ssl(void)
     DefIVarID(context);
     DefIVarID(hostname);
     DefIVarID(sync_close);
+
+    int bio_index = BIO_get_new_index();
+    if (bio_index < 0)
+        rb_raise(rb_eRuntimeError, "BIO_get_new_index");
+    ossl_ssl_bio_meth = BIO_meth_new(BIO_TYPE_SOURCE_SINK | bio_index,
+                                     "Ruby IO-like object");
+    if (!ossl_ssl_bio_meth)
+        rb_raise(rb_eRuntimeError, "BIO_meth_new");
+    if (!BIO_meth_set_write(ossl_ssl_bio_meth, bio_bwrite) ||
+        !BIO_meth_set_read(ossl_ssl_bio_meth, bio_bread) ||
+        !BIO_meth_set_ctrl(ossl_ssl_bio_meth, bio_ctrl)) {
+        BIO_meth_free(ossl_ssl_bio_meth);
+        ossl_ssl_bio_meth = NULL;
+        rb_raise(rb_eRuntimeError, "BIO_meth_set_*");
+    }
+
+    nonblock_kwargs = rb_hash_new();
+    rb_hash_aset(nonblock_kwargs, ID2SYM(rb_intern_const("exception")), Qfalse);
+    rb_obj_freeze(nonblock_kwargs);
+    rb_global_variable(&nonblock_kwargs);
 #endif /* !defined(OPENSSL_NO_SOCK) */
 }

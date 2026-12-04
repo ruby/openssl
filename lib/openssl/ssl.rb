@@ -269,25 +269,6 @@ module OpenSSL
       def wait_writable(*args)
         to_io.wait_writable(*args)
       end
-
-      if IO.method_defined?(:timeout)
-        def timeout
-          to_io.timeout
-        end
-
-        def timeout=(value)
-          to_io.timeout=(value)
-        end
-      else
-        def timeout
-          nil
-        end
-
-        def timeout=(value)
-          raise NotImplementedError,
-            "IO#timeout= is not available on this Ruby version"
-        end
-      end
     end
 
     def verify_certificate_identity(cert, hostname)
@@ -411,6 +392,23 @@ module OpenSSL
       IO_TimeoutError = defined?(IO::TimeoutError) ? IO::TimeoutError : IOError
       private_constant :IO_TimeoutError
 
+      def timeout
+        io = self.io
+        unless io.respond_to?(:timeout)
+          return nil
+        end
+        io.timeout
+      end
+
+      def timeout=(value)
+        io = self.io
+        unless io.respond_to?(:timeout=)
+          raise NotImplementedError,
+            "IO#timeout= is not available on this Ruby version"
+        end
+        io.timeout = value
+      end
+
       private def blocking(timeout = self.timeout)
         if timeout
           remaining = timeout
@@ -467,10 +465,10 @@ module OpenSSL
       #   begin
       #     ssl.connect_nonblock
       #   rescue IO::WaitReadable
-      #     IO.select([s2])
+      #     ssl.wait_readable
       #     retry
       #   rescue IO::WaitWritable
-      #     IO.select(nil, [s2])
+      #     ssl.wait_writable
       #     retry
       #   end
       #
@@ -505,10 +503,10 @@ module OpenSSL
       #   begin
       #     ssl.accept_nonblock
       #   rescue IO::WaitReadable
-      #     IO.select([s2])
+      #     ssl.wait_readable
       #     retry
       #   rescue IO::WaitWritable
-      #     IO.select(nil, [s2])
+      #     ssl.wait_writable
       #     retry
       #   end
       #
@@ -685,6 +683,60 @@ module OpenSSL
           end
         end
       end
+    end
+
+    if defined?(DTLSSocket)
+    class DTLSSocket
+      # Works as SSLSocket#blocking, but does not wait for the underlying
+      # socket longer than #event_timeout at a time, and calls #handle_events
+      # before retrying.
+      #
+      # _timeout_ applies to the whole operation and is not extended by a
+      # retransmission. A wait also ends when the timer expires, so the
+      # deadline is checked after each wait, whether or not the underlying
+      # socket is ready. A datagram that DTLS discards makes the socket
+      # readable without the operation making progress.
+      private def blocking(timeout = self.timeout)
+        if timeout
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        end
+
+        while true
+          ret = yield
+          if :wait_readable != ret && :wait_writable != ret
+            return ret
+          end
+
+          wait = event_timeout
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            remaining = [0, deadline - now].max
+            wait = remaining if !wait || remaining < wait
+          end
+          if :wait_readable == ret
+            io.wait_readable(wait)
+          else
+            io.wait_writable(wait)
+          end
+
+          if deadline
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            now < deadline or raise IO_TimeoutError,
+              "Timed out while waiting to become " \
+              "#{:wait_readable == ret ? "readable" : "writable"}!"
+          end
+          handle_events
+        end
+      end
+
+      # Buffering#do_write collects the strings in a buffer and writes it in
+      # pieces of its own choice. A DTLS record is a datagram, which cannot be
+      # joined or split, so write each string as one record at once, whatever
+      # #sync is. A string that could not be written is not kept either.
+      private def do_write(s)
+        syswrite(s) unless s.empty?
+      end
+    end
     end
 
     ##
