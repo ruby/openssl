@@ -2950,7 +2950,9 @@ ossl_ssl_stream_id(VALUE self)
 
     GetSSL(self, ssl);
     id = SSL_get_stream_id(ssl);
-    return ULL2NUM(id);
+    if (id == UINT64_MAX)
+        ossl_raise(eSSLError, "SSL_get_stream_id");
+    return UINT64T2NUM(id);
 }
 
 /*
