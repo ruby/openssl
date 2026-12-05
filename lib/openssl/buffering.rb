@@ -55,15 +55,19 @@ module OpenSSL::Buffering
 
   def initialize(*)
     super
-    @eof = false
-    @rbuffer = String.new
-    @sync = io.respond_to?(:sync) ? io.sync : true
+    initialize_buffer
   end
 
   #
   # for reading.
   #
   private
+
+  def initialize_buffer
+    @eof = false
+    @rbuffer = String.new
+    @sync = io.respond_to?(:sync) ? io.sync : true
+  end
 
   ##
   # Fills the buffer from the underlying SSLSocket
