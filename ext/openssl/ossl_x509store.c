@@ -452,9 +452,6 @@ ossl_x509store_add_path(VALUE self, VALUE dir)
  * looked up from it by subject name during certificate chain verification.
  *
  * _uri_ may be a plain file path. Other schemes depend on the OpenSSL build.
- * On Windows, OpenSSL 3.2 and later provide "org.openssl.winstore://", which
- * reads the "ROOT" certificate store of the current user, including the roots
- * installed for the local machine.
  *
  * This method is only available with OpenSSL 3.0 or later.
  *
