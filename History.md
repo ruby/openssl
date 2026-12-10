@@ -1,3 +1,68 @@
+Version 4.1.0
+=============
+
+Notable changes
+---------------
+
+* `OpenSSL::KDF`
+  - Release the GVL in `OpenSSL::KDF.pbkdf2_hmac` and `OpenSSL::KDF.scrypt`.
+    [[GitHub #959]](https://github.com/ruby/openssl/pull/959)
+* `OpenSSL::HPKE`
+  - Add `OpenSSL::HPKE` module for Hybrid Public Key Encryption (HPKE).
+    [[GitHub #1061]](https://github.com/ruby/openssl/pull/1061)
+* `OpenSSL::PKey`
+  - Add `OpenSSL::PKey::PKey#encapsulate` and `#decapsulate` for key
+    encapsulation mechanisms (KEMs).
+    [[GitHub #1062]](https://github.com/ruby/openssl/pull/1062)
+  - Add `OpenSSL::PKey::PKey#get_param` to get a parameter by name from
+    keys backed by OpenSSL 3 providers.
+    [[GitHub #1077]](https://github.com/ruby/openssl/issues/1077)
+    [[GitHub #1078]](https://github.com/ruby/openssl/pull/1078)
+* `OpenSSL::X509`
+  - Add `OpenSSL::X509::CRL#by_serial` to look up a revocation entry
+    efficiently.
+    [[GitHub #1064]](https://github.com/ruby/openssl/issues/1064)
+    [[GitHub #1065]](https://github.com/ruby/openssl/pull/1065)
+  - Add `#flags` and `#clear_flags` to `OpenSSL::X509::Store` and
+    `OpenSSL::X509::StoreContext`.
+    [[GitHub #1067]](https://github.com/ruby/openssl/pull/1067)
+  - Propagate exceptions raised by `verify_callback` to the caller.
+    [[GitHub #1166]](https://github.com/ruby/openssl/pull/1166)
+* `OpenSSL::SSL`
+  - Add support for DTLS with `OpenSSL::SSL::SSLContext.dtls` and
+    `OpenSSL::SSL::DTLSSocket`.
+    [[GitHub #1169]](https://github.com/ruby/openssl/issues/1169)
+    [[GitHub #1172]](https://github.com/ruby/openssl/pull/1172)
+  - Allow `OpenSSL::SSL::SSLSocket.new` to take an IO-like object as the
+    underlying socket.
+    [[GitHub #731]](https://github.com/ruby/openssl/issues/731)
+    [[GitHub #736]](https://github.com/ruby/openssl/pull/736)
+  - Add methods to `OpenSSL::SSL::SSLSocket` for configuring a single
+    connection.
+    [[GitHub #1125]](https://github.com/ruby/openssl/issues/1125)
+    * `#min_version=` and `#max_version=`.
+      [[GitHub #1132]](https://github.com/ruby/openssl/pull/1132)
+    * `#add_certificate`.
+      [[GitHub #1149]](https://github.com/ruby/openssl/pull/1149)
+  - Add a `timeout:` keyword argument to `OpenSSL::SSL::SSLSocket#connect`
+    and `#accept`.
+    [[GitHub #1098]](https://github.com/ruby/openssl/pull/1098)
+  - Add `OpenSSL::SSL::SSLSocket#ssl_shutdown` to expose OpenSSL
+    `SSL_shutdown()`.
+    [[GitHub #610]](https://github.com/ruby/openssl/issues/610)
+    [[GitHub #1127]](https://github.com/ruby/openssl/pull/1127)
+  - Make `OpenSSL::SSL::SSLSocket` methods behave moreconsistently with core
+    `IO` methods.
+    [[GitHub #1104]](https://github.com/ruby/openssl/pull/1104)
+  - Propagate exceptions raised by various callbacks set on
+    `OpenSSL::SSL::SSLContext` to the caller.
+    [[GitHub #1080]](https://github.com/ruby/openssl/pull/1080)
+  - Deprecate `OpenSSL::SSL::SSLServer`.
+    [[GitHub #1096]](https://github.com/ruby/openssl/pull/1096)
+  - Remove dependency on `io/nonblock`.
+    [[GitHub #1142]](https://github.com/ruby/openssl/pull/1142)
+
+
 Version 4.0.2
 =============
 
