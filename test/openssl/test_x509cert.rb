@@ -357,6 +357,25 @@ class OpenSSL::TestX509Certificate < OpenSSL::TestCase
     end
   end
 
+  def test_load_file_trusted_pem
+    cert1 = issue_cert(@ee1, @rsa1, 1, [], nil, nil)
+    cert2 = issue_cert(@ca, @rsa2, 1, [], nil, nil)
+    trusted_pem = cert2.to_pem
+      .sub("BEGIN CERTIFICATE", "BEGIN TRUSTED CERTIFICATE")
+      .sub("END CERTIFICATE", "END TRUSTED CERTIFICATE")
+
+    assert_equal cert2.to_der, OpenSSL::X509::Certificate.new(trusted_pem).to_der
+
+    Tempfile.create("trusted.pem") do |f|
+      f.puts cert1.to_pem
+      f.puts trusted_pem
+      f.close
+
+      certificates = OpenSSL::X509::Certificate.load_file(f.path)
+      assert_equal [cert1.to_der, cert2.to_der], certificates.map(&:to_der)
+    end
+  end
+
   def test_load_file_fullchain_garbage
     Tempfile.create("garbage.txt") do |f|
       f.puts "not a certificate"
