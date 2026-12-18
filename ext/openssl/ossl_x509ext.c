@@ -15,19 +15,6 @@
         ossl_raise(rb_eRuntimeError, "EXT wasn't initialized!"); \
     } \
 } while (0)
-#define MakeX509ExtFactory(klass, obj, ctx) do { \
-    (obj) = TypedData_Wrap_Struct((klass), &ossl_x509extfactory_type, 0); \
-    if (!((ctx) = OPENSSL_malloc(sizeof(X509V3_CTX)))) \
-        ossl_raise(rb_eRuntimeError, "CTX wasn't allocated!"); \
-    X509V3_set_ctx((ctx), NULL, NULL, NULL, NULL, 0); \
-    RTYPEDDATA_DATA(obj) = (ctx); \
-} while (0)
-#define GetX509ExtFactory(obj, ctx) do { \
-    TypedData_Get_Struct((obj), X509V3_CTX, &ossl_x509extfactory_type, (ctx)); \
-    if (!(ctx)) { \
-        ossl_raise(rb_eRuntimeError, "CTX wasn't initialized!"); \
-    } \
-} while (0)
 
 /*
  * Classes
@@ -91,40 +78,11 @@ GetX509ExtPtr(VALUE obj)
 /*
  * Ext factory
  */
-static void
-ossl_x509extfactory_free(void *ctx)
-{
-    OPENSSL_free(ctx);
-}
-
-static const rb_data_type_t ossl_x509extfactory_type = {
-    "OpenSSL/X509/EXTENSION/Factory",
-    {
-        0, ossl_x509extfactory_free,
-    },
-    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED,
-};
-
-static VALUE
-ossl_x509extfactory_alloc(VALUE klass)
-{
-    X509V3_CTX *ctx;
-    VALUE obj;
-
-    MakeX509ExtFactory(klass, obj, ctx);
-    rb_iv_set(obj, "@config", Qnil);
-
-    return obj;
-}
-
 static VALUE
 ossl_x509extfactory_set_issuer_cert(VALUE self, VALUE cert)
 {
-    X509V3_CTX *ctx;
-
-    GetX509ExtFactory(self, ctx);
+    GetX509CertPtr(cert);
     rb_iv_set(self, "@issuer_certificate", cert);
-    ctx->issuer_cert = GetX509CertPtr(cert); /* NO DUP NEEDED */
 
     return cert;
 }
@@ -132,11 +90,8 @@ ossl_x509extfactory_set_issuer_cert(VALUE self, VALUE cert)
 static VALUE
 ossl_x509extfactory_set_subject_cert(VALUE self, VALUE cert)
 {
-    X509V3_CTX *ctx;
-
-    GetX509ExtFactory(self, ctx);
+    GetX509CertPtr(cert);
     rb_iv_set(self, "@subject_certificate", cert);
-    ctx->subject_cert = GetX509CertPtr(cert); /* NO DUP NEEDED */
 
     return cert;
 }
@@ -144,11 +99,8 @@ ossl_x509extfactory_set_subject_cert(VALUE self, VALUE cert)
 static VALUE
 ossl_x509extfactory_set_subject_req(VALUE self, VALUE req)
 {
-    X509V3_CTX *ctx;
-
-    GetX509ExtFactory(self, ctx);
+    GetX509ReqPtr(req);
     rb_iv_set(self, "@subject_request", req);
-    ctx->subject_req = GetX509ReqPtr(req); /* NO DUP NEEDED */
 
     return req;
 }
@@ -156,11 +108,8 @@ ossl_x509extfactory_set_subject_req(VALUE self, VALUE req)
 static VALUE
 ossl_x509extfactory_set_crl(VALUE self, VALUE crl)
 {
-    X509V3_CTX *ctx;
-
-    GetX509ExtFactory(self, ctx);
+    GetX509CRLPtr(crl);
     rb_iv_set(self, "@crl", crl);
-    ctx->crl = GetX509CRLPtr(crl); /* NO DUP NEEDED */
 
     return crl;
 }
@@ -168,10 +117,7 @@ ossl_x509extfactory_set_crl(VALUE self, VALUE crl)
 static VALUE
 ossl_x509extfactory_initialize(int argc, VALUE *argv, VALUE self)
 {
-    /*X509V3_CTX *ctx;*/
     VALUE issuer_cert, subject_cert, subject_req, crl;
-
-    /*GetX509ExtFactory(self, ctx);*/
 
     rb_scan_args(argc, argv, "04",
                  &issuer_cert, &subject_cert, &subject_req, &crl);
@@ -197,11 +143,11 @@ ossl_x509extfactory_initialize(int argc, VALUE *argv, VALUE self)
 static VALUE
 ossl_x509extfactory_create_ext(int argc, VALUE *argv, VALUE self)
 {
-    X509V3_CTX *ctx;
+    X509V3_CTX ctx;
     X509_EXTENSION *ext;
     VALUE oid, value, critical, valstr, obj;
+    VALUE issuer_cert, subject_cert, subject_req, crl, rconf;
     int nid;
-    VALUE rconf;
     CONF *conf;
     const char *oid_cstr = NULL;
 
@@ -218,14 +164,21 @@ ossl_x509extfactory_create_ext(int argc, VALUE *argv, VALUE self)
     rb_str_append(valstr, value);
     StringValueCStr(valstr);
 
-    GetX509ExtFactory(self, ctx);
     obj = ossl_x509ext_alloc(cX509Ext);
-    rconf = rb_iv_get(self, "@config");
+    issuer_cert = rb_attr_get(self, rb_intern("@issuer_certificate"));
+    subject_cert = rb_attr_get(self, rb_intern("@subject_certificate"));
+    subject_req = rb_attr_get(self, rb_intern("@subject_request"));
+    crl = rb_attr_get(self, rb_intern("@crl"));
+    rconf = rb_attr_get(self, rb_intern("@config"));
+    X509V3_set_ctx(&ctx,
+                   NIL_P(issuer_cert) ? NULL : GetX509CertPtr(issuer_cert),
+                   NIL_P(subject_cert) ? NULL : GetX509CertPtr(subject_cert),
+                   NIL_P(subject_req) ? NULL : GetX509ReqPtr(subject_req),
+                   NIL_P(crl) ? NULL : GetX509CRLPtr(crl), 0);
     conf = NIL_P(rconf) ? NULL : GetConfig(rconf);
-    X509V3_set_nconf(ctx, conf);
+    X509V3_set_nconf(&ctx, conf);
 
-    ext = X509V3_EXT_nconf(conf, ctx, oid_cstr, RSTRING_PTR(valstr));
-    X509V3_set_ctx_nodb(ctx);
+    ext = X509V3_EXT_nconf(conf, &ctx, oid_cstr, RSTRING_PTR(valstr));
     if (!ext){
         ossl_raise(eX509ExtError, "%"PRIsVALUE" = %"PRIsVALUE, oid, valstr);
     }
@@ -448,7 +401,6 @@ Init_ossl_x509ext(void)
 
     cX509ExtFactory = rb_define_class_under(mX509, "ExtensionFactory", rb_cObject);
 
-    rb_define_alloc_func(cX509ExtFactory, ossl_x509extfactory_alloc);
     rb_define_method(cX509ExtFactory, "initialize", ossl_x509extfactory_initialize, -1);
 
     rb_attr(cX509ExtFactory, rb_intern("issuer_certificate"), 1, 0, Qfalse);
