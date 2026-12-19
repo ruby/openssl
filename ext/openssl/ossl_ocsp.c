@@ -216,9 +216,13 @@ ossl_ocspreq_add_nonce(int argc, VALUE *argv, VALUE self)
     else{
         StringValue(val);
         GetOCSPReq(self, req);
-        ret = OCSP_request_add1_nonce(req, (unsigned char *)RSTRING_PTR(val), RSTRING_LENINT(val));
+        if (RSTRING_LEN(val) == 0)
+            rb_raise(rb_eArgError, "nonce cannot be empty");
+        ret = OCSP_request_add1_nonce(req, (unsigned char *)RSTRING_PTR(val),
+                                      RSTRING_LENINT(val));
     }
-    if(!ret) ossl_raise(eOCSPError, NULL);
+    if (!ret)
+        ossl_raise(eOCSPError, "OCSP_request_add1_nonce");
 
     return self;
 }
@@ -725,9 +729,13 @@ ossl_ocspbres_add_nonce(int argc, VALUE *argv, VALUE self)
     else{
         StringValue(val);
         GetOCSPBasicRes(self, bs);
-        ret = OCSP_basic_add1_nonce(bs, (unsigned char *)RSTRING_PTR(val), RSTRING_LENINT(val));
+        if (RSTRING_LEN(val) == 0)
+            rb_raise(rb_eArgError, "nonce cannot be empty");
+        ret = OCSP_basic_add1_nonce(bs, (unsigned char *)RSTRING_PTR(val),
+                                    RSTRING_LENINT(val));
     }
-    if(!ret) ossl_raise(eOCSPError, NULL);
+    if (!ret)
+        ossl_raise(eOCSPError, "OCSP_basic_add1_nonce");
 
     return self;
 }

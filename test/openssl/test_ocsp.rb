@@ -162,6 +162,13 @@ class OpenSSL::TestOCSP < OpenSSL::TestCase
     bres.add_nonce("NONCE")
     assert_equal 1, req1.check_nonce(bres)
     assert_equal 0, req2.check_nonce(bres)
+
+    assert_raise(ArgumentError) {
+      OpenSSL::OCSP::Request.new.add_nonce("")
+    }
+    assert_raise(ArgumentError) {
+      OpenSSL::OCSP::BasicResponse.new.add_nonce("")
+    }
   end
 
   def test_request_dup
