@@ -109,7 +109,7 @@ ossl_x509_initialize(int argc, VALUE *argv, VALUE self)
     x509 = d2i_X509_bio(in, NULL);
     if (!x509) {
         OSSL_BIO_reset(in);
-        x509 = PEM_read_bio_X509(in, NULL, NULL, NULL);
+        x509 = PEM_read_bio_X509_AUX(in, NULL, NULL, NULL);
     }
     BIO_free(in);
     if (!x509)
@@ -744,7 +744,7 @@ load_chained_certificates_append(VALUE certificates, X509 *certificate) {
 static VALUE
 load_chained_certificates_PEM(BIO *in) {
     VALUE certificates = Qnil;
-    X509 *certificate = PEM_read_bio_X509(in, NULL, NULL, NULL);
+    X509 *certificate = PEM_read_bio_X509_AUX(in, NULL, NULL, NULL);
 
     /* If we cannot read even one certificate: */
     if (certificate == NULL) {
@@ -761,7 +761,7 @@ load_chained_certificates_PEM(BIO *in) {
 
     certificates = load_chained_certificates_append(Qnil, certificate);
 
-    while ((certificate = PEM_read_bio_X509(in, NULL, NULL, NULL))) {
+    while ((certificate = PEM_read_bio_X509_AUX(in, NULL, NULL, NULL))) {
         load_chained_certificates_append(certificates, certificate);
     }
 
