@@ -121,10 +121,13 @@ static VALUE
 ossl_x509extfactory_set_issuer_cert(VALUE self, VALUE cert)
 {
     X509V3_CTX *ctx;
+    X509 *x509;
 
+    rb_check_frozen(self);
     GetX509ExtFactory(self, ctx);
+    x509 = GetX509CertPtr(cert); /* NO DUP NEEDED */
     rb_iv_set(self, "@issuer_certificate", cert);
-    ctx->issuer_cert = GetX509CertPtr(cert); /* NO DUP NEEDED */
+    ctx->issuer_cert = x509;
 
     return cert;
 }
@@ -133,10 +136,13 @@ static VALUE
 ossl_x509extfactory_set_subject_cert(VALUE self, VALUE cert)
 {
     X509V3_CTX *ctx;
+    X509 *x509;
 
+    rb_check_frozen(self);
     GetX509ExtFactory(self, ctx);
+    x509 = GetX509CertPtr(cert); /* NO DUP NEEDED */
     rb_iv_set(self, "@subject_certificate", cert);
-    ctx->subject_cert = GetX509CertPtr(cert); /* NO DUP NEEDED */
+    ctx->subject_cert = x509;
 
     return cert;
 }
@@ -145,10 +151,13 @@ static VALUE
 ossl_x509extfactory_set_subject_req(VALUE self, VALUE req)
 {
     X509V3_CTX *ctx;
+    X509_REQ *x509_req;
 
+    rb_check_frozen(self);
     GetX509ExtFactory(self, ctx);
+    x509_req = GetX509ReqPtr(req); /* NO DUP NEEDED */
     rb_iv_set(self, "@subject_request", req);
-    ctx->subject_req = GetX509ReqPtr(req); /* NO DUP NEEDED */
+    ctx->subject_req = x509_req;
 
     return req;
 }
@@ -157,10 +166,13 @@ static VALUE
 ossl_x509extfactory_set_crl(VALUE self, VALUE crl)
 {
     X509V3_CTX *ctx;
+    X509_CRL *x509_crl;
 
+    rb_check_frozen(self);
     GetX509ExtFactory(self, ctx);
+    x509_crl = GetX509CRLPtr(crl); /* NO DUP NEEDED */
     rb_iv_set(self, "@crl", crl);
-    ctx->crl = GetX509CRLPtr(crl); /* NO DUP NEEDED */
+    ctx->crl = x509_crl;
 
     return crl;
 }

@@ -116,6 +116,44 @@ class OpenSSL::TestX509Extension < OpenSSL::TestCase
     ext = OpenSSL::X509::Extension.new(@basic_constraints.to_der)
     assert_equal @basic_constraints_value.to_der, ext.value_der
   end
+
+  def test_factory_setters_preserve_state_on_invalid_value
+    ef = OpenSSL::X509::ExtensionFactory.new
+    key = Fixtures.pkey("rsa-1")
+    cert = OpenSSL::X509::Certificate.new
+    cert.public_key = key.public_key
+    req = OpenSSL::X509::Request.new
+    req.public_key = key.public_key
+    crl = OpenSSL::X509::CRL.new
+
+    ef.issuer_certificate = cert
+    ef.subject_certificate = cert
+    ef.subject_request = req
+    ef.crl = crl
+
+    [
+      [:issuer_certificate, cert, OpenSSL::X509::Certificate],
+      [:subject_certificate, cert, OpenSSL::X509::Certificate],
+      [:subject_request, req, OpenSSL::X509::Request],
+      [:crl, crl, OpenSSL::X509::CRL],
+    ].each do |attr, original, klass|
+      ["invalid", nil].each do |bad|
+        assert_raise(TypeError) { ef.public_send(:"#{attr}=", bad) }
+        assert_same(original, ef.public_send(attr))
+      end
+
+      assert_raise(RuntimeError) { ef.public_send(:"#{attr}=", klass.allocate) }
+      assert_same(original, ef.public_send(attr))
+    end
+
+    GC.start
+    ski = ef.create_extension("subjectKeyIdentifier", "hash")
+    assert_equal("subjectKeyIdentifier", ski.oid)
+
+    ef.freeze
+    assert_raise(FrozenError) { ef.issuer_certificate = cert }
+    assert_raise(FrozenError) { ef.issuer_certificate = "invalid" }
+  end
 end
 
 end
