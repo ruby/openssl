@@ -8,6 +8,7 @@
  * (See the file 'COPYING'.)
  */
 #include "ossl.h"
+#include <openssl/hmac.h>
 
 #define GetHMAC(obj, ctx) do { \
     TypedData_Get_Struct((obj), EVP_MD_CTX, &ossl_hmac_type, (ctx)); \
@@ -252,6 +253,78 @@ ossl_hmac_reset(VALUE self)
     return self;
 }
 
+static unsigned int
+ossl_hmac_oneshot(VALUE digest, VALUE key, VALUE data, unsigned char *buf)
+{
+    const EVP_MD *md;
+    VALUE md_holder;
+    unsigned int buf_len = 0;
+
+    StringValue(key);
+    md = ossl_evp_md_fetch(digest, &md_holder);
+    StringValue(data);
+    if (!HMAC(md, RSTRING_PTR(key), RSTRING_LENINT(key),
+              (const unsigned char *)RSTRING_PTR(data), RSTRING_LEN(data),
+              buf, &buf_len))
+        ossl_raise(eHMACError, "HMAC");
+
+    return buf_len;
+}
+
+/*
+ *  call-seq:
+ *     HMAC.digest(digest, key, data) -> aString
+ *
+ * Returns the authentication code as a binary string. The _digest_ parameter
+ * specifies the digest algorithm to use. This may be a String representing
+ * the algorithm name or an instance of OpenSSL::Digest.
+ *
+ * Example:
+ *
+ *  key = 'key'
+ *  data = 'The quick brown fox jumps over the lazy dog'
+ *
+ *  hmac = OpenSSL::HMAC.digest('SHA1', key, data)
+ *  #=> "\xDE|\x9B\x85\xB8\xB7\x8A\xA6\xBC\x8Az6\xF7\n\x90p\x1C\x9D\xB4\xD9"
+ */
+static VALUE
+ossl_hmac_s_digest(VALUE klass, VALUE digest, VALUE key, VALUE data)
+{
+    unsigned char buf[EVP_MAX_MD_SIZE];
+    unsigned int buf_len = ossl_hmac_oneshot(digest, key, data, buf);
+
+    return rb_str_new((const char *)buf, buf_len);
+}
+
+/*
+ *  call-seq:
+ *     HMAC.hexdigest(digest, key, data) -> aString
+ *
+ * Returns the authentication code as a hex-encoded string. The _digest_
+ * parameter specifies the digest algorithm to use. This may be a String
+ * representing the algorithm name or an instance of OpenSSL::Digest.
+ *
+ * Example:
+ *
+ *   key = 'key'
+ *   data = 'The quick brown fox jumps over the lazy dog'
+ *
+ *   hmac = OpenSSL::HMAC.hexdigest('SHA1', key, data)
+ *   #=> "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9"
+ *
+ */
+static VALUE
+ossl_hmac_s_hexdigest(VALUE klass, VALUE digest, VALUE key, VALUE data)
+{
+    unsigned char buf[EVP_MAX_MD_SIZE];
+    unsigned int buf_len = ossl_hmac_oneshot(digest, key, data, buf);
+    VALUE ret = rb_str_new(NULL, buf_len * 2);
+
+    ossl_bin2hex(buf, RSTRING_PTR(ret), buf_len);
+
+    return ret;
+}
+
 /*
  * INIT
  */
@@ -290,6 +363,8 @@ Init_ossl_hmac(void)
     cHMAC = rb_define_class_under(mOSSL, "HMAC", rb_cObject);
 
     rb_define_alloc_func(cHMAC, ossl_hmac_alloc);
+    rb_define_singleton_method(cHMAC, "digest", ossl_hmac_s_digest, 3);
+    rb_define_singleton_method(cHMAC, "hexdigest", ossl_hmac_s_hexdigest, 3);
 
     rb_define_method(cHMAC, "initialize", ossl_hmac_initialize, 2);
     rb_define_method(cHMAC, "initialize_copy", ossl_hmac_copy, 1);
