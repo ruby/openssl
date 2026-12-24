@@ -883,10 +883,11 @@ ossl_cipher_set_ccm_data_len(VALUE self, VALUE data_len)
     EVP_CIPHER_CTX *ctx;
 
     in_len = NUM2INT(data_len);
-
     GetCipher(self, ctx);
+    if (EVP_CIPHER_CTX_mode(ctx) != EVP_CIPH_CCM_MODE)
+        ossl_raise(eCipherError, "cipher is not CCM mode");
     if (EVP_CipherUpdate(ctx, NULL, &out_len, NULL, in_len) != 1)
-        ossl_raise(eCipherError, NULL);
+        ossl_raise(eCipherError, "EVP_CipherUpdate");
 
     return data_len;
 }
