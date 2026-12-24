@@ -11,12 +11,6 @@
 
 #define NewCipher(klass) \
     TypedData_Wrap_Struct((klass), &ossl_cipher_type, 0)
-#define AllocCipher(obj, ctx) do { \
-    (ctx) = EVP_CIPHER_CTX_new(); \
-    if (!(ctx)) \
-        ossl_raise(rb_eRuntimeError, NULL); \
-    RTYPEDDATA_DATA(obj) = (ctx); \
-} while (0)
 #define GetCipher(obj, ctx) do { \
     TypedData_Get_Struct((obj), EVP_CIPHER_CTX, &ossl_cipher_type, (ctx)); \
     if (!(ctx)) { \
@@ -107,9 +101,14 @@ ossl_cipher_new(const EVP_CIPHER *cipher)
     // only be called from ossl_engine.c, which will not use any
     // reference-counted ciphers.
     ret = ossl_cipher_alloc(cCipher);
-    AllocCipher(ret, ctx);
-    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1)
-        ossl_raise(eCipherError, NULL);
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx)
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_new");
+    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        ossl_raise(eCipherError, "EVP_CipherInit_ex");
+    }
+    RTYPEDDATA_DATA(ret) = ctx;
 
     return ret;
 }
@@ -146,9 +145,14 @@ ossl_cipher_initialize(VALUE self, VALUE str)
 
     ossl_want_uninitialized(self, &ossl_cipher_type);
     cipher = ossl_evp_cipher_fetch(str, &cipher_holder);
-    AllocCipher(self, ctx);
-    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1)
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx)
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_new");
+    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
         ossl_raise(eCipherError, "EVP_CipherInit_ex");
+    }
+    RTYPEDDATA_DATA(self) = ctx;
     rb_ivar_set(self, id_cipher_holder, cipher_holder);
 
     return self;
@@ -163,9 +167,14 @@ ossl_cipher_copy(VALUE self, VALUE other)
     ossl_want_uninitialized(self, &ossl_cipher_type);
     GetCipher(other, ctx2);
 
-    AllocCipher(self, ctx1);
-    if (EVP_CIPHER_CTX_copy(ctx1, ctx2) != 1)
-        ossl_raise(eCipherError, NULL);
+    ctx1 = EVP_CIPHER_CTX_new();
+    if (!ctx1)
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_new");
+    if (EVP_CIPHER_CTX_copy(ctx1, ctx2) != 1) {
+        EVP_CIPHER_CTX_free(ctx1);
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_copy");
+    }
+    RTYPEDDATA_DATA(self) = ctx1;
 
     return self;
 }
