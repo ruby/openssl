@@ -47,6 +47,12 @@ class OpenSSL::TestCipher < OpenSSL::TestCase
 
     cipher2 = OpenSSL::Cipher.new("AES-256-CBC").encrypt
     assert_raise(ArgumentError) { cipher2.pkcs5_keyivgen(pass, salt, -1, "SHA256") }
+
+    cipher3 = OpenSSL::Cipher.new("aes-128-gcm").encrypt
+    cipher3.iv_len = 8
+    assert_raise(OpenSSL::Cipher::CipherError) {
+      cipher3.pkcs5_keyivgen(pass, salt, num, "SHA256")
+    }
   end
 
   def test_info
