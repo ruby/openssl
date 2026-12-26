@@ -392,6 +392,24 @@ class OpenSSL::TestPKeyRSA < OpenSSL::PKeyTestCase
     assert_same_rsa pub, key
   end
 
+  def test_RSAPublicKey_encrypted_pem
+    omit_on_fips # traditional PEM encryption derives the key with MD5
+
+    orig = Fixtures.pkey("rsa-1")
+    pub = OpenSSL::PKey::RSA.new(orig.public_to_der)
+    asn1 = OpenSSL::ASN1::Sequence([
+      OpenSSL::ASN1::Integer(orig.n),
+      OpenSSL::ASN1::Integer(orig.e)
+    ])
+    pem = der_to_encrypted_pem(asn1.to_der, "RSA PUBLIC KEY", "abcdef")
+
+    assert_same_rsa pub, OpenSSL::PKey::RSA.new(pem, "abcdef")
+    assert_same_rsa pub, OpenSSL::PKey::RSA.new(pem) { "abcdef" }
+    assert_raise(OpenSSL::PKey::PKeyError) {
+      OpenSSL::PKey::RSA.new(pem, "wrong")
+    }
+  end
+
   def test_PUBKEY
     orig = Fixtures.pkey("rsa-1")
     pub = OpenSSL::PKey::RSA.new(orig.public_to_der)
