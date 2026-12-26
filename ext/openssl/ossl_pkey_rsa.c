@@ -109,7 +109,7 @@ ossl_rsa_initialize(int argc, VALUE *argv, VALUE self)
     if (rsa)
         goto legacy;
     OSSL_BIO_reset(in);
-    rsa = PEM_read_bio_RSAPublicKey(in, NULL, NULL, NULL);
+    rsa = PEM_read_bio_RSAPublicKey(in, NULL, ossl_pem_passwd_cb, (void *)pass);
     if (rsa)
         goto legacy;
     OSSL_BIO_reset(in);
