@@ -35,14 +35,14 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true # `bundle install` and cache
-        if: ${{ !endsWith(matrix.os, 'ppc64le') && !endsWith(matrix.os, 's390x') }}
+        if: ${{ !contains(matrix.os, 'ppc64le') && !endsWith(matrix.os, 's390x') }}
 
       - name: load ruby from deb package
         run: |
           sudo apt update
           sudo apt install ruby-full bundler
           sudo bundle install --jobs $(nproc)
-        if: ${{ endsWith(matrix.os, 'ppc64le') || endsWith(matrix.os, 's390x') }}
+        if: ${{ contains(matrix.os, 'ppc64le') || endsWith(matrix.os, 's390x') }}
 
       - name: rake compile
         run:  bundle exec rake debug_compiler compile
@@ -65,7 +65,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04-ppc64le
+          - os: ubuntu-24.04-ppc64le-p10
           - os: ubuntu-24.04-s390x
 
     steps: *test-steps
