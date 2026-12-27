@@ -311,8 +311,11 @@ ossl_digest_finish(VALUE self)
  * function (XOF). This method can be called repeatedly to obtain successive
  * bytes.
  *
- * Unlike #digest, this method changes the state of the digest instance: once
- * it has been called, #update and #<< can no longer be used.
+ * Unlike #digest, this method changes the state of the digest instance.
+ * The behavior of #update and #<< after this method has been called is
+ * undefined: depending on the algorithm and the OpenSSL version, they may
+ * raise DigestError or silently produce meaningless output. Call #reset to
+ * start over with a new message.
  *
  * To compute the output for a message prefix without changing the state of
  * the original digest instance, use #dup to create a copy.
