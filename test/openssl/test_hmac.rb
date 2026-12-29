@@ -71,6 +71,22 @@ class OpenSSL::TestHMAC < OpenSSL::TestCase
     assert_equal "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", hexdigest
     b64digest = OpenSSL::HMAC.base64digest("SHA256", key, "Hi There")
     assert_equal "sDRMYdjbOFNcqK/OrwvxK4gdwgDJgz2nJuk3bC4yz/c=", b64digest
+
+    md = OpenSSL::Digest.new("SHA256")
+    assert_equal digest, OpenSSL::HMAC.digest(md, key, "Hi There")
+    assert_equal hexdigest, OpenSSL::HMAC.hexdigest(md, key, "Hi There")
+
+    ["", "Hi There", "a" * 1000].each do |data|
+      hmac = OpenSSL::HMAC.new(key, "SHA256").update(data)
+      assert_equal hmac.digest, OpenSSL::HMAC.digest("SHA256", key, data)
+      assert_equal hmac.hexdigest, OpenSSL::HMAC.hexdigest("SHA256", key, data)
+    end
+
+    assert_raise(OpenSSL::Digest::DigestError) {
+      OpenSSL::HMAC.digest("no-such-digest", key, "Hi There")
+    }
+    assert_raise(TypeError) { OpenSSL::HMAC.digest("SHA256", nil, "Hi There") }
+    assert_raise(TypeError) { OpenSSL::HMAC.hexdigest("SHA256", key, nil) }
   end
 
   def test_zero_length_key
