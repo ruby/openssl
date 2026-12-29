@@ -211,6 +211,26 @@ fWLOqqkzFeRrYMDzUpl36XktY6Yq8EJYlW9pCMmBVNy/dQ==
     assert_equal(nil, key.priv_key)
   end
 
+  def test_read_DSAPublicKey_encrypted_pem
+    orig = Fixtures.pkey("dsa2048")
+    asn1 = OpenSSL::ASN1::Sequence([
+      OpenSSL::ASN1::Integer(orig.pub_key),
+      OpenSSL::ASN1::Integer(orig.p),
+      OpenSSL::ASN1::Integer(orig.q),
+      OpenSSL::ASN1::Integer(orig.g)
+    ])
+    pem = der_to_encrypted_pem(asn1.to_der, "DSA PUBLIC KEY", "abcdef")
+
+    key = OpenSSL::PKey::DSA.new(pem, "abcdef")
+    assert_not_predicate(key, :private?)
+    assert_equal(orig.public_to_der, key.public_to_der)
+    key = OpenSSL::PKey::DSA.new(pem) { "abcdef" }
+    assert_equal(orig.public_to_der, key.public_to_der)
+    assert_raise(OpenSSL::PKey::PKeyError) {
+      OpenSSL::PKey::DSA.new(pem, "wrong")
+    }
+  end
+
   def test_params
     key = Fixtures.pkey("dsa2048")
     assert_kind_of(OpenSSL::BN, key.p)

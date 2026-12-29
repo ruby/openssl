@@ -304,6 +304,24 @@ class OpenSSL::PKeyTestCase < OpenSSL::TestCase
     EOS
   end
 
+  # Encodes +der+ in OpenSSL's traditional encrypted PEM format (RFC 1421
+  # headers, AES-128-CBC, key derived from +pass+ with EVP_BytesToKey and MD5).
+  def der_to_encrypted_pem(der, pem_header, pass)
+    iv = Random.random_bytes(16)
+    cipher = OpenSSL::Cipher.new("aes-128-cbc").encrypt
+    cipher.key = OpenSSL::Digest.digest("MD5", pass + iv[0, 8])
+    cipher.iv = iv
+    encrypted = cipher.update(der) + cipher.final
+    <<~EOS
+    -----BEGIN #{pem_header}-----
+    Proc-Type: 4,ENCRYPTED
+    DEK-Info: AES-128-CBC,#{iv.unpack1("H*").upcase}
+
+    #{[encrypted].pack("m0").scan(/.{1,64}/).join("\n")}
+    -----END #{pem_header}-----
+    EOS
+  end
+
   def der_to_encrypted_pem(der, pem_header, password)
     # OpenSSL encryption, non-standard
     iv = 16.times.to_a.pack("C*")

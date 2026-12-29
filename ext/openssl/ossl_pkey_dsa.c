@@ -114,7 +114,8 @@ ossl_dsa_initialize(int argc, VALUE *argv, VALUE self)
     /* DER-encoded DSAPublicKey format isn't supported by the generic routine */
     dsa = (DSA *)PEM_ASN1_read_bio((d2i_of_void *)d2i_DSAPublicKey,
                                    PEM_STRING_DSA_PUBLIC,
-                                   in, NULL, NULL, NULL);
+                                   in, NULL, ossl_pem_passwd_cb,
+                                   (void *)pass);
     if (dsa)
         goto legacy;
     OSSL_BIO_reset(in);
