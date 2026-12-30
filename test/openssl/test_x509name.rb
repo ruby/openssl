@@ -271,6 +271,14 @@ class OpenSSL::TestX509Name < OpenSSL::TestCase
     assert_equal(OpenSSL::ASN1::UTF8STRING, ary[2][2])
   end
 
+  def test_s_parse_rfc2253_to_utf8_round_trip
+    ["a=b", "a#b", "=", "a=", "a b", " a", "a ", " ", "  ", "#a", "a=b,c"].each do |value|
+      name = OpenSSL::X509::Name.new([["CN", value, OpenSSL::ASN1::UTF8STRING]])
+      parsed = OpenSSL::X509::Name.parse_rfc2253(name.to_utf8)
+      assert_equal(name.to_der, parsed.to_der, name.to_utf8)
+    end
+  end
+
   def test_add_entry
     dn = [
       ["DC", "org"],

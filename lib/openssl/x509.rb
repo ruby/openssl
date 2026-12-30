@@ -209,8 +209,10 @@ module OpenSSL
         HexChar = /[0-9a-fA-F]/
         HexPair = /#{HexChar}#{HexChar}/
         HexString = /#{HexPair}+/
-        Pair = /\\(?:[#{Special}]|\\|"|#{HexPair})/
-        StringChar = /[^\\"#{Special}]/
+        # RFC 4514, which #to_utf8 follows, also escapes a space and allows
+        # "=" and "#" without an escape inside a value.
+        Pair = /\\(?:[#{Special} ]|\\|"|#{HexPair})/
+        StringChar = /[^\\",+<>;]/
         QuoteChar = /[^\\"]/
         AttributeType = /[a-zA-Z][0-9a-zA-Z]*|[0-9]+(?:\.[0-9]+)*/
         AttributeValue = /
