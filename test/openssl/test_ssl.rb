@@ -1446,6 +1446,55 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     end
   end
 
+  def test_servername_cb_verify_mode
+    # The verification settings of the SSLContext returned by servername_cb
+    # must apply to the connection, as if it was the original context.
+    store = OpenSSL::X509::Store.new
+    store.add_cert(@ca_cert)
+    store.purpose = OpenSSL::X509::PURPOSE_SSL_CLIENT
+
+    strict_ctx = make_server_context
+    strict_ctx.verify_mode =
+      OpenSSL::SSL::VERIFY_PEER|OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
+    strict_ctx.cert_store = store
+    # LibreSSL doesn't support client_cert_cb in TLS 1.3
+    strict_ctx.max_version = OpenSSL::SSL::TLS1_2_VERSION if libressl?
+
+    sctx = make_server_context
+    sctx.servername_cb = proc { |ssl, servername|
+      case servername
+      when "strict.example.com"
+        strict_ctx
+      else
+        nil
+      end
+    }
+
+    start_server(sctx, ignore_listener_error: true) do |port|
+      # No client certificate for the original context: accepted
+      ctx = OpenSSL::SSL::SSLContext.new
+      server_connect(port, ctx) { |ssl|
+        ssl.puts("abc"); assert_equal("abc\n", ssl.gets)
+      }
+
+      # No client certificate for the strict context: rejected
+      ctx = OpenSSL::SSL::SSLContext.new
+      assert_raise(OpenSSL::SSL::SSLError) {
+        server_connect(port, ctx, hostname: "strict.example.com") { |ssl|
+          ssl.puts("abc"); ssl.gets
+        }
+      }
+
+      # Client certificate for the strict context: accepted
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.cert = @cli_cert
+      ctx.key = @cli_key
+      server_connect(port, ctx, hostname: "strict.example.com") { |ssl|
+        ssl.puts("abc"); assert_equal("abc\n", ssl.gets)
+      }
+    end
+  end
+
   def test_servername_cb_add_certificate
     called = []
     sctx = OpenSSL::SSL::SSLContext.new

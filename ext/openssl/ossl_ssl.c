@@ -546,6 +546,17 @@ ossl_call_servername_cb(VALUE arg)
         if (!SSL_set_SSL_CTX(ssl, ctx2))
             ossl_raise(eSSLError, "SSL_set_SSL_CTX");
         rb_ivar_set(ssl_obj, id_i_context, ret_obj);
+
+        /*
+         * SSL_set_SSL_CTX() only switches the certificate and related
+         * settings. The settings copied from the SSL_CTX when the SSL was
+         * created must be updated to match the new context.
+         */
+        SSL_set_verify(ssl, SSL_CTX_get_verify_mode(ctx2),
+                       SSL_CTX_get_verify_callback(ctx2));
+        SSL_set_verify_depth(ssl, SSL_CTX_get_verify_depth(ctx2));
+        SSL_clear_options(ssl, SSL_get_options(ssl) & ~SSL_CTX_get_options(ctx2));
+        SSL_set_options(ssl, SSL_CTX_get_options(ctx2));
     } else if (!NIL_P(ret_obj)) {
         ossl_raise(rb_eArgError, "servername_cb must return an "
                    "OpenSSL::SSL::SSLContext object or nil");
