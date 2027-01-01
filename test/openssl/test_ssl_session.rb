@@ -468,6 +468,21 @@ __EOS__
     end
   end if openssl?(3, 0, 0)
 
+  def test_ssl_socket_set_session_during_cb
+    start_server do |port|
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.session_cache_mode = OpenSSL::SSL::SSLContext::SESSION_CACHE_CLIENT
+      ctx.session_new_cb = proc { |ssl, sess|
+        ssl.session = sess
+      }
+      assert_raise(RuntimeError, /during SSL call/) {
+        server_connect_with_session(port, ctx) { |ssl|
+          ssl.puts("abc"); ssl.gets
+        }
+      }
+    end
+  end
+
   def test_dup
     sess_orig = OpenSSL::SSL::Session.new(DUMMY_SESSION)
     sess_dup = sess_orig.dup
