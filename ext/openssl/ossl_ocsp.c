@@ -740,20 +740,74 @@ ossl_ocspbres_add_nonce(int argc, VALUE *argv, VALUE self)
     return self;
 }
 
-static VALUE
+static ASN1_TIME *
 add_status_convert_time(VALUE obj)
 {
     ASN1_TIME *time;
 
-    if (RB_INTEGER_TYPE_P(obj))
+    if (RB_INTEGER_TYPE_P(obj)) {
         time = X509_gmtime_adj(NULL, NUM2INT(obj));
-    else
+        if (!time)
+            ossl_raise(eOCSPError, "X509_gmtime_adj");
+    }
+    else {
         time = ossl_x509_time_adjust(NULL, obj);
+        if (!time)
+            ossl_raise(eOCSPError, "X509_time_adj_ex");
+    }
 
-    if (!time)
-        ossl_raise(eOCSPError, NULL);
+    return time;
+}
 
-    return (VALUE)time;
+struct add_status_args {
+    VALUE self, cid, status, reason, revtime, thisupd, nextupd, ext;
+    ASN1_TIME *rev, *ths, *nxt;
+};
+
+static VALUE
+add_status_i(VALUE args_)
+{
+    struct add_status_args *args = (struct add_status_args *)args_;
+    OCSP_BASICRESP *bs;
+    OCSP_CERTID *id;
+    int st, rsn = 0;
+    rb_len_t i;
+    OCSP_SINGLERESP *single;
+
+    GetOCSPBasicRes(args->self, bs);
+    GetOCSPCertId(args->cid, id);
+    st = NUM2INT(args->status);
+    if (st == V_OCSP_CERTSTATUS_REVOKED) {
+        rsn = NUM2INT(args->reason);
+        args->rev = add_status_convert_time(args->revtime);
+    }
+    args->ths = add_status_convert_time(args->thisupd);
+    if (!NIL_P(args->nextupd))
+        args->nxt = add_status_convert_time(args->nextupd);
+
+    if (!NIL_P(args->ext)) { /* All ext's members must be X509::Extension */
+        Check_Type(args->ext, T_ARRAY);
+        for (i = 0; i < RARRAY_LEN(args->ext); i++)
+            OSSL_Check_Kind(RARRAY_AREF(args->ext, i), cX509Ext);
+    }
+
+    rb_check_frozen(args->self);
+    single = OCSP_basic_add1_status(bs, id, st, rsn,
+                                    args->rev, args->ths, args->nxt);
+    if (!single)
+        ossl_raise(eOCSPError, "OCSP_basic_add1_status");
+
+    if (!NIL_P(args->ext)) {
+        X509_EXTENSION *x509ext;
+
+        for (i = 0; i < RARRAY_LEN(args->ext); i++) {
+            x509ext = GetX509ExtPtr(RARRAY_AREF(args->ext, i));
+            if (!OCSP_SINGLERESP_add_ext(single, x509ext, -1))
+                ossl_raise(eOCSPError, "OCSP_SINGLERESP_add_ext");
+        }
+    }
+
+    return Qnil;
 }
 
 /*
@@ -788,63 +842,18 @@ ossl_ocspbres_add_status(VALUE self, VALUE cid, VALUE status,
                          VALUE reason, VALUE revtime,
                          VALUE thisupd, VALUE nextupd, VALUE ext)
 {
-    OCSP_BASICRESP *bs;
-    OCSP_SINGLERESP *single;
-    OCSP_CERTID *id;
-    ASN1_TIME *ths = NULL, *nxt = NULL, *rev = NULL;
-    int st, rsn = 0, error = 0, rstatus = 0;
-    rb_len_t i;
-    VALUE tmp;
+    struct add_status_args args = {
+        self, cid, status, reason, revtime, thisupd, nextupd, ext,
+        NULL, NULL, NULL,
+    };
+    int state;
 
-    GetOCSPBasicRes(self, bs);
-    GetOCSPCertId(cid, id);
-    st = NUM2INT(status);
-    if (!NIL_P(ext)) { /* All ext's members must be X509::Extension */
-        Check_Type(ext, T_ARRAY);
-        for (i = 0; i < RARRAY_LEN(ext); i++)
-            OSSL_Check_Kind(RARRAY_AREF(ext, i), cX509Ext);
-    }
-
-    if (st == V_OCSP_CERTSTATUS_REVOKED) {
-        rsn = NUM2INT(reason);
-        tmp = rb_protect(add_status_convert_time, revtime, &rstatus);
-        if (rstatus) goto err;
-        rev = (ASN1_TIME *)tmp;
-    }
-
-    tmp = rb_protect(add_status_convert_time, thisupd, &rstatus);
-    if (rstatus) goto err;
-    ths = (ASN1_TIME *)tmp;
-
-    if (!NIL_P(nextupd)) {
-        tmp = rb_protect(add_status_convert_time, nextupd, &rstatus);
-        if (rstatus) goto err;
-        nxt = (ASN1_TIME *)tmp;
-    }
-
-    if(!(single = OCSP_basic_add1_status(bs, id, st, rsn, rev, ths, nxt))){
-        error = 1;
-        goto err;
-    }
-
-    if(!NIL_P(ext)){
-        X509_EXTENSION *x509ext;
-
-        for(i = 0; i < RARRAY_LEN(ext); i++){
-            x509ext = GetX509ExtPtr(RARRAY_AREF(ext, i));
-            if(!OCSP_SINGLERESP_add_ext(single, x509ext, -1)){
-                error = 1;
-                goto err;
-            }
-        }
-    }
-
-  err:
-    ASN1_TIME_free(ths);
-    ASN1_TIME_free(nxt);
-    ASN1_TIME_free(rev);
-    if(error) ossl_raise(eOCSPError, NULL);
-    if(rstatus) rb_jump_tag(rstatus);
+    rb_protect(add_status_i, (VALUE)&args, &state);
+    ASN1_TIME_free(args.rev);
+    ASN1_TIME_free(args.ths);
+    ASN1_TIME_free(args.nxt);
+    if (state)
+        rb_jump_tag(state);
 
     return self;
 }
