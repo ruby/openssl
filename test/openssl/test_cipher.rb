@@ -47,6 +47,12 @@ class OpenSSL::TestCipher < OpenSSL::TestCase
 
     cipher2 = OpenSSL::Cipher.new("AES-256-CBC").encrypt
     assert_raise(ArgumentError) { cipher2.pkcs5_keyivgen(pass, salt, -1, "SHA256") }
+
+    cipher3 = OpenSSL::Cipher.new("aes-128-gcm").encrypt
+    cipher3.iv_len = 8
+    assert_raise(OpenSSL::Cipher::CipherError) {
+      cipher3.pkcs5_keyivgen(pass, salt, num, "SHA256")
+    }
   end
 
   def test_info
@@ -242,6 +248,12 @@ class OpenSSL::TestCipher < OpenSSL::TestCase
     ct2 = ct[0..-2] << ct[-1].succ
     cipher = new_decryptor("aes-128-ccm", **kwargs, ccm_data_len: ct2.length, auth_tag: tag, auth_data: aad)
     assert_raise(OpenSSL::Cipher::CipherError) { cipher.update(ct2) }
+
+    # #ccm_data_len= is only allowed for CCM mode ciphers
+    cipher = OpenSSL::Cipher.new("aes-128-cbc").encrypt
+    cipher.random_key
+    cipher.random_iv
+    assert_raise(OpenSSL::Cipher::CipherError) { cipher.ccm_data_len = 1 }
   end if has_cipher?("aes-128-ccm") &&
          OpenSSL::Cipher.new("aes-128-ccm").authenticated? &&
          openssl?(1, 1, 1, 0x03, 0xf) # version >= 1.1.1c

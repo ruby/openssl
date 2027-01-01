@@ -11,12 +11,6 @@
 
 #define NewCipher(klass) \
     TypedData_Wrap_Struct((klass), &ossl_cipher_type, 0)
-#define AllocCipher(obj, ctx) do { \
-    (ctx) = EVP_CIPHER_CTX_new(); \
-    if (!(ctx)) \
-        ossl_raise(rb_eRuntimeError, NULL); \
-    RTYPEDDATA_DATA(obj) = (ctx); \
-} while (0)
 #define GetCipher(obj, ctx) do { \
     TypedData_Get_Struct((obj), EVP_CIPHER_CTX, &ossl_cipher_type, (ctx)); \
     if (!(ctx)) { \
@@ -107,9 +101,14 @@ ossl_cipher_new(const EVP_CIPHER *cipher)
     // only be called from ossl_engine.c, which will not use any
     // reference-counted ciphers.
     ret = ossl_cipher_alloc(cCipher);
-    AllocCipher(ret, ctx);
-    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1)
-        ossl_raise(eCipherError, NULL);
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx)
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_new");
+    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        ossl_raise(eCipherError, "EVP_CipherInit_ex");
+    }
+    RTYPEDDATA_DATA(ret) = ctx;
 
     return ret;
 }
@@ -146,9 +145,14 @@ ossl_cipher_initialize(VALUE self, VALUE str)
 
     ossl_want_uninitialized(self, &ossl_cipher_type);
     cipher = ossl_evp_cipher_fetch(str, &cipher_holder);
-    AllocCipher(self, ctx);
-    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1)
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx)
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_new");
+    if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, -1) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
         ossl_raise(eCipherError, "EVP_CipherInit_ex");
+    }
+    RTYPEDDATA_DATA(self) = ctx;
     rb_ivar_set(self, id_cipher_holder, cipher_holder);
 
     return self;
@@ -163,9 +167,14 @@ ossl_cipher_copy(VALUE self, VALUE other)
     ossl_want_uninitialized(self, &ossl_cipher_type);
     GetCipher(other, ctx2);
 
-    AllocCipher(self, ctx1);
-    if (EVP_CIPHER_CTX_copy(ctx1, ctx2) != 1)
-        ossl_raise(eCipherError, NULL);
+    ctx1 = EVP_CIPHER_CTX_new();
+    if (!ctx1)
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_new");
+    if (EVP_CIPHER_CTX_copy(ctx1, ctx2) != 1) {
+        EVP_CIPHER_CTX_free(ctx1);
+        ossl_raise(eCipherError, "EVP_CIPHER_CTX_copy");
+    }
+    RTYPEDDATA_DATA(self) = ctx1;
 
     return self;
 }
@@ -266,6 +275,8 @@ ossl_cipher_decrypt(VALUE self)
     return ossl_cipher_init(self, 0);
 }
 
+static int ossl_evp_cipher_ctx_iv_length(EVP_CIPHER_CTX *ctx);
+
 /*
  *  call-seq:
  *     cipher.pkcs5_keyivgen(pass, salt = nil, iterations = 2048, digest = "MD5") -> nil
@@ -286,6 +297,7 @@ static VALUE
 ossl_cipher_pkcs5_keyivgen(int argc, VALUE *argv, VALUE self)
 {
     EVP_CIPHER_CTX *ctx;
+    const EVP_CIPHER *cipher;
     const EVP_MD *digest;
     VALUE vpass, vsalt, viter, vdigest, md_holder;
     unsigned char key[EVP_MAX_KEY_LENGTH], iv[EVP_MAX_IV_LENGTH], *salt = NULL;
@@ -302,9 +314,14 @@ ossl_cipher_pkcs5_keyivgen(int argc, VALUE *argv, VALUE self)
     iter = NIL_P(viter) ? 2048 : NUM2INT(viter);
     if (iter <= 0)
         rb_raise(rb_eArgError, "iterations must be a positive integer");
-    digest = NIL_P(vdigest) ? EVP_md5() : ossl_evp_md_fetch(vdigest, &md_holder);
+    digest = NIL_P(vdigest) ? EVP_md5() :
+        ossl_evp_md_fetch(vdigest, &md_holder);
     GetCipher(self, ctx);
-    if (!EVP_BytesToKey(EVP_CIPHER_CTX_cipher(ctx), digest, salt,
+    cipher = EVP_CIPHER_CTX_cipher(ctx);
+    if (EVP_CIPHER_CTX_key_length(ctx) != EVP_CIPHER_key_length(cipher) ||
+        ossl_evp_cipher_ctx_iv_length(ctx) != EVP_CIPHER_iv_length(cipher))
+        ossl_raise(eCipherError, "cipher key/iv length mismatch");
+    if (!EVP_BytesToKey(cipher, digest, salt,
                         (unsigned char *)RSTRING_PTR(vpass),
                         RSTRING_LENINT(vpass), iter, key, iv))
         ossl_raise(eCipherError, "EVP_BytesToKey");
@@ -531,15 +548,12 @@ static VALUE
 ossl_cipher_set_iv(VALUE self, VALUE iv)
 {
     EVP_CIPHER_CTX *ctx;
-    int iv_len = 0;
+    int iv_len;
 
     StringValue(iv);
     GetCipher(self, ctx);
 
-    if (EVP_CIPHER_flags(EVP_CIPHER_CTX_cipher(ctx)) & EVP_CIPH_FLAG_AEAD_CIPHER)
-        iv_len = (int)(VALUE)EVP_CIPHER_CTX_get_app_data(ctx);
-    if (!iv_len)
-        iv_len = EVP_CIPHER_CTX_iv_length(ctx);
+    iv_len = ossl_evp_cipher_ctx_iv_length(ctx);
     if (RSTRING_LEN(iv) != iv_len)
         ossl_raise(rb_eArgError, "iv must be %d bytes", iv_len);
 
@@ -724,6 +738,23 @@ ossl_cipher_set_auth_tag_len(VALUE self, VALUE vlen)
 }
 
 /*
+ * Workaround for OpenSSL < 1.1.1d where EVP_CIPHER_CTX_iv_length() did not
+ * take into account the updated length set by ctrl.
+ */
+static int
+ossl_evp_cipher_ctx_iv_length(EVP_CIPHER_CTX *ctx)
+{
+    int len = EVP_CIPHER_CTX_iv_length(ctx);
+    const EVP_CIPHER *cipher = EVP_CIPHER_CTX_cipher(ctx);
+    if (EVP_CIPHER_flags(cipher) & EVP_CIPH_FLAG_AEAD_CIPHER) {
+        int modified = (int)(VALUE)EVP_CIPHER_CTX_get_app_data(ctx);
+        if (modified)
+            len = modified;
+    }
+    return len;
+}
+
+/*
  * call-seq:
  *    cipher.iv_len = integer
  *
@@ -748,11 +779,6 @@ ossl_cipher_set_iv_length(VALUE self, VALUE iv_length)
 
     if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, len, NULL) <= 0)
         ossl_raise(eCipherError, "unable to set IV length");
-
-    /*
-     * EVP_CIPHER_CTX_iv_length() returns the default length. So we need to save
-     * the length somewhere. Luckily currently we aren't using app_data.
-     */
     EVP_CIPHER_CTX_set_app_data(ctx, (void *)(VALUE)len);
 
     return iv_length;
@@ -835,15 +861,10 @@ static VALUE
 ossl_cipher_iv_length(VALUE self)
 {
     EVP_CIPHER_CTX *ctx;
-    int len = 0;
 
     GetCipher(self, ctx);
-    if (EVP_CIPHER_flags(EVP_CIPHER_CTX_cipher(ctx)) & EVP_CIPH_FLAG_AEAD_CIPHER)
-        len = (int)(VALUE)EVP_CIPHER_CTX_get_app_data(ctx);
-    if (!len)
-        len = EVP_CIPHER_CTX_iv_length(ctx);
 
-    return INT2NUM(len);
+    return INT2NUM(ossl_evp_cipher_ctx_iv_length(ctx));
 }
 
 /*
@@ -883,10 +904,11 @@ ossl_cipher_set_ccm_data_len(VALUE self, VALUE data_len)
     EVP_CIPHER_CTX *ctx;
 
     in_len = NUM2INT(data_len);
-
     GetCipher(self, ctx);
+    if (EVP_CIPHER_CTX_mode(ctx) != EVP_CIPH_CCM_MODE)
+        ossl_raise(eCipherError, "cipher is not CCM mode");
     if (EVP_CipherUpdate(ctx, NULL, &out_len, NULL, in_len) != 1)
-        ossl_raise(eCipherError, NULL);
+        ossl_raise(eCipherError, "EVP_CipherUpdate");
 
     return data_len;
 }
