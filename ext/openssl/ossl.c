@@ -581,6 +581,7 @@ osslerror_detailed_message(int argc, VALUE *argv, VALUE self)
     if (!RB_TYPE_P(errors, T_ARRAY))
         return str;
 
+    StringValue(str);
     str = rb_str_resurrect(str);
     rb_str_catf(str, "\nOpenSSL error queue reported %"PRIdLEN" errors:",
                 RARRAY_LEN(errors));

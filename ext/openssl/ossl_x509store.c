@@ -746,12 +746,13 @@ ossl_x509stctx_get_err(VALUE self)
  * See also the man page X509_STORE_CTX_set_error(3).
  */
 static VALUE
-ossl_x509stctx_set_error(VALUE self, VALUE err)
+ossl_x509stctx_set_error(VALUE self, VALUE verr)
 {
     X509_STORE_CTX *ctx;
+    int err = NUM2INT(verr);
 
     GetX509StCtx(self, ctx);
-    X509_STORE_CTX_set_error(ctx, NUM2INT(err));
+    X509_STORE_CTX_set_error(ctx, err);
 
     return err;
 }
