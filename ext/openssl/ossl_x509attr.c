@@ -171,10 +171,12 @@ static VALUE
 ossl_x509attr_set_value(VALUE self, VALUE value)
 {
     X509_ATTRIBUTE *attr;
-    GetX509Attr(self, attr);
 
     OSSL_Check_Kind(value, cASN1Data);
     VALUE der = ossl_to_der(value);
+
+    GetX509Attr(self, attr);
+
     const unsigned char *p = (const unsigned char *)RSTRING_PTR(der);
     STACK_OF(ASN1_TYPE) *sk =
         d2i_ASN1_SET_ANY(NULL, &p, rb_len2long(RSTRING_LEN(der)));
