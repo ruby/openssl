@@ -2583,6 +2583,8 @@ ossl_ssl_set_session(VALUE self, VALUE arg1)
     GetSSL(self, ssl);
     GetSSLSession(arg1, sess);
 
+    if (RB_FL_TEST(self, OSSL_FL_IN_USE))
+        rb_raise(rb_eRuntimeError, "cannot be called during SSL call");
     if (SSL_set_session(ssl, sess) != 1)
         ossl_raise(eSSLError, "SSL_set_session");
 
